@@ -439,7 +439,7 @@ function canShowTsumoAction() {
       renderActionArea(data.available_calls, data.discarded_tile);
       
       if (typeof data.remaining_draws !== 'undefined') {
-        const drawsElem = document.getElementById('remaining_draws-count');
+        const drawsElem = document.getElementById('remaining-draws-count');
         if (drawsElem) drawsElem.textContent = data.remaining_draws;
       }
       
@@ -514,7 +514,7 @@ function canShowTsumoAction() {
       renderDoraIndicators(data.dora_indicators || (data.dora_indicator ? [data.dora_indicator] : []));
 
       if (typeof data.remaining_draws !== 'undefined') {
-        const drawsElem = document.getElementById('remaining_draws-count');
+        const drawsElem = document.getElementById('remaining-draws-count');
         if (drawsElem) drawsElem.textContent = data.remaining_draws;
       }
 
