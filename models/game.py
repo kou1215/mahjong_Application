@@ -15,8 +15,8 @@ class Game:
 	"""麻雀ゲーム全体を管理するクラス"""
 
 	DEBUG_PLAYER0_TENPAI_HAND = [
-		'1m', '2m', '3m', '4m', '5m', '6m', '7m', '8m', '9m',
-		'1p', '1p', '1p', '1p', '3s',
+		'1m', '1m', '1m', '2m', '2m', '2m', '3m', '3m', '3m',
+		'1p', '1p', '1p', '5p', '6p',
 	]
 
 	def check_available_ankan(self, player_id: int) -> List[str]:
