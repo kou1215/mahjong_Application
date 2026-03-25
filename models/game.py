@@ -363,7 +363,13 @@ class Game:
 		return len(self.get_agari_tiles(player_id)) > 0
 
 	def _apply_ryukyoku_tenpai_payments(self) -> Dict[str, Any]:
-		"""流局時のノーテン罰符（計3000点）を適用する。"""
+		"""流局時のノーテン罰符（計3000点）を適用する。
+		
+		ルール：
+		- テンパイ者とノーテン者がいる場合のみ適用
+		- ノーテン者が非テンパイ者から3000点を等分で受け取る
+		- テンパイ者がノーテン者に等分で3000点を支払う
+		"""
 		tenpai_ids = [pid for pid in range(self.num_players) if self._is_player_tenpai(pid)]
 		noten_ids = [pid for pid in range(self.num_players) if pid not in tenpai_ids]
 
@@ -371,28 +377,53 @@ class Game:
 		tenpai_count = len(tenpai_ids)
 		noten_count = len(noten_ids)
 
-		if tenpai_count not in [1, 2, 3] or noten_count <= 0:
+		# テンパイ者がいない、またはテンパイ者のみの場合は支払いなし
+		if tenpai_count == 0 or noten_count == 0:
 			return {
 				'tenpai_ids': tenpai_ids,
 				'noten_ids': noten_ids,
 				'movements': movements,
 			}
 
+		# テンパイ者が4人（全員テンパイ）の場合も支払いなし
+		if tenpai_count == self.num_players:
+			return {
+				'tenpai_ids': tenpai_ids,
+				'noten_ids': noten_ids,
+				'movements': movements,
+			}
+
+		# 总支付額は3000点固定
 		total_payment = 3000
+		
+		# ノーテン者からの徴収
 		payment_per_noten = total_payment // noten_count
+		remainder_from_noten = total_payment % noten_count
+		
+		# テンパイ者への支払い
 		gain_per_tenpai = total_payment // tenpai_count
+		remainder_to_tenpai = total_payment % tenpai_count
 
-		for pid in noten_ids:
-			self.players[pid].points -= payment_per_noten
+		# ノーテン者から点数を徴収（余りは最後のノーテン者から）
+		for idx, pid in enumerate(noten_ids):
+			deduction = payment_per_noten
+			if idx == len(noten_ids) - 1:
+				deduction += remainder_from_noten
+			self.players[pid].points -= deduction
 
-		for pid in tenpai_ids:
-			self.players[pid].points += gain_per_tenpai
+		# テンパイ者に点数を配分（余りは最初のテンパイ者へ）
+		for idx, pid in enumerate(tenpai_ids):
+			gain = gain_per_tenpai
+			if idx == 0:
+				gain += remainder_to_tenpai
+			self.players[pid].points += gain
 
-		# 点数は実際に按分済みなので、記録用movementは均等配分で作る。
-		movement_per_pair = payment_per_noten // tenpai_count
+		# 個別の移金記録を作成
 		for from_pid in noten_ids:
 			for to_pid in tenpai_ids:
-				movements.append({'from': from_pid, 'to': to_pid, 'amount': movement_per_pair})
+				# ノーテン1人あたりの支払いをテンパイ者数で等分
+				amount_per_transfer = payment_per_noten // tenpai_count
+				movements.append({'from': from_pid, 'to': to_pid, 'amount': amount_per_transfer})
 
 		return {
 			'tenpai_ids': tenpai_ids,
