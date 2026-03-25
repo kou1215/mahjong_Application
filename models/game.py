@@ -95,6 +95,7 @@ class Game:
 		self.phase: str = 'discard'  # discard | call_wait
 		self.pending_calls: List[Dict[str, Any]] = []
 		self.passed_callers: List[int] = []
+		self._pending_ryuukyoku: Optional[Dict[str, Any]] = None
 		self._initialize_players()
 		# 鳴き判定用の状態
 		self.current_discarder_id: Optional[int] = None
@@ -204,6 +205,7 @@ class Game:
 		self.riichi_locked_hands = [None] * self.num_players
 		self.riichi_wait_tiles = [[] for _ in range(self.num_players)]
 		self.kan_count = 0
+		self._pending_ryuukyoku = None
 		self._mark_dealer_experience(self.dealer_id)
 
 		# 王牌（dead_wall）を山札の最後14枚から切り出す
@@ -407,6 +409,60 @@ class Game:
 		movements.append({'from': target_loser, 'to': winner_id, 'amount': total})
 		return movements
 
+	def is_tenpai(self, player_id: int) -> bool:
+		"""指定プレイヤーが聴牌中かどうかを判定する（シャンテン数 == 0）。"""
+		if player_id < 0 or player_id >= self.num_players:
+			return False
+		return self.players[player_id].get_shanten() == 0
+
+	def _apply_ryuukyoku_tenpai_payments(self) -> Dict[str, Any]:
+		"""流局時の聴牌料の受け渡しを行い、結果情報を返す。
+
+		聴牌人数に応じて支払い額が変わる：
+		- 1人聴牌: 他3人から1000点ずつ（計3000点）
+		- 2人聴牌: 他2人からそれぞれ1500点ずつ
+		- 3人聴牌: ノーテン1人から3人にそれぞれ1000点ずつ
+		- 0人または4人聴牌: 支払いなし
+		"""
+		tenpai_ids = [pid for pid in range(self.num_players) if self.is_tenpai(pid)]
+		noten_ids = [pid for pid in range(self.num_players) if pid not in tenpai_ids]
+		point_movements: List[Dict[str, int]] = []
+		points_before = self._build_points_snapshot()
+
+		num_tenpai = len(tenpai_ids)
+		num_noten = len(noten_ids)
+
+		# 0人または全員聴牌の場合は支払いなし
+		if num_tenpai == 0 or num_noten == 0:
+			return {
+				'type': 'ryuukyoku',
+				'tenpai_players': tenpai_ids,
+				'noten_players': noten_ids,
+				'point_movements': point_movements,
+				'points_before': points_before,
+				'points_after': self._build_points_snapshot(),
+			}
+
+		# 各ノーテンプレイヤーから各聴牌プレイヤーへの支払い金額
+		# 合計3000点を均等に分配
+		# 例: 1/3 → 1000点/対, 2/2 → 750点/対（各聴牌1500, 各ノーテン1500）, 3/1 → 1000点/対
+		amount_per_pair = 3000 // (num_noten * num_tenpai)
+
+		for payer in noten_ids:
+			for receiver in tenpai_ids:
+				self.players[payer].points -= amount_per_pair
+				self.players[receiver].points += amount_per_pair
+				point_movements.append({'from': payer, 'to': receiver, 'amount': amount_per_pair})
+
+		return {
+			'type': 'ryuukyoku',
+			'tenpai_players': tenpai_ids,
+			'noten_players': noten_ids,
+			'point_movements': point_movements,
+			'points_before': points_before,
+			'points_after': self._build_points_snapshot(),
+		}
+
 	def _build_call_options(self, discarder_id: int, discarded_tile: str) -> List[Dict[str, Any]]:
 		"""捨て牌に対する鳴き候補（プレイヤー別）を作成"""
 		raw_options: List[Dict[str, Any]] = []
@@ -483,8 +539,19 @@ class Game:
 		"""鳴きなし確定後に次プレイヤーへ進めてツモ。引いた牌を返す。"""
 		self.current_turn = (self.current_turn + 1) % self.num_players
 		if not self.wall:
+			# 流局: 聴牌料の受け渡し
+			ryuukyoku_result = self._apply_ryuukyoku_tenpai_payments()
 			self.honba += 1
-			self.start_game()
+
+			# 飛び判定（マイナス点の場合はゲーム終了）
+			cfg = self.end_game_config or {}
+			if cfg.get('end_on_negative_points', True) and any(p.points < 0 for p in self.players):
+				ryuukyoku_result['is_game_over'] = True
+				ryuukyoku_result['final_settlement'] = self._finalize_game()
+			else:
+				self.start_game()
+
+			self._pending_ryuukyoku = ryuukyoku_result
 			return None
 
 		drawn_tile = self.wall.pop()
@@ -681,12 +748,16 @@ class Game:
 		self.current_discarder_id = None
 		auto_result = self._auto_discard_after_riichi_if_needed(drawn)
 
+		# 流局結果を取得してクリア
+		ryuukyoku = self._pending_ryuukyoku
+		self._pending_ryuukyoku = None
+
 		# 暗槓可能な牌リストを返却
 		available_ankan_tiles = []
 		if self.current_turn == self.human_player_id and self.phase == 'discard':
 			available_ankan_tiles = self.check_available_ankan(self.human_player_id)
 
-		return {
+		result = {
 			'discarded_tile': auto_result.get('discarded_tile', discarded_tile),
 			'discarder_id': auto_result.get('discarder_id', discarder_id),
 			'available_calls': auto_result.get('available_calls', []),
@@ -699,6 +770,12 @@ class Game:
 			'remaining_draws': max(len(self.wall), 0),
 			'available_ankan_tiles': available_ankan_tiles,
 		}
+		if ryuukyoku is not None:
+			result['ryuukyoku'] = ryuukyoku
+			if ryuukyoku.get('is_game_over'):
+				result['is_game_over'] = True
+				result['final_settlement'] = ryuukyoku.get('final_settlement')
+		return result
 
 	def resolve_pending_call(self, player_id: int, action: str, tiles: Optional[List[str]] = None) -> Dict[str, Any]:
 		"""待機中の鳴き割り込みに対する入力を蓄積し、全員分揃ったら解決する"""
@@ -838,6 +915,9 @@ class Game:
 			drawn = self._advance_turn_after_no_call()
 			auto_result = self._auto_discard_after_riichi_if_needed(drawn)
 			action_taken = 'pass'
+			# 流局結果を取得してクリア
+			ryuukyoku = self._pending_ryuukyoku
+			self._pending_ryuukyoku = None
 			response_data = {
 				'ok': True, 'action': 'pass',
 				'awaiting_call': auto_result.get('awaiting_call', False),
@@ -849,6 +929,11 @@ class Game:
 				'current_turn': self.current_turn, 'is_game_over': self.is_game_over,
 				'wall_count': len(self.wall), 'remaining_draws': max(len(self.wall), 0),
 			}
+			if ryuukyoku is not None:
+				response_data['ryuukyoku'] = ryuukyoku
+				if ryuukyoku.get('is_game_over'):
+					response_data['is_game_over'] = True
+					response_data['final_settlement'] = ryuukyoku.get('final_settlement')
 
 		is_awaiting_new_call = bool(response_data.get('awaiting_call', False))
 		if not is_awaiting_new_call:
