@@ -2,162 +2,16 @@ from flask import Flask, render_template, request, session, redirect, url_for, j
 from models.game import Game
 from models.tile_utils import format_hand_compact
 from logic.calls import CallChecker
-from mahjong.constants import EAST, SOUTH, WEST, NORTH
+from web_services import (
+	build_state_response,
+	get_game_from_session,
+	save_game_to_session,
+	wind_to_label,
+)
 
 app = Flask(__name__)
 # セッション用のシークレットキー（本番ではより安全な値に）
 app.secret_key = 'your_secret_key_here'
-
-
-def wind_to_label(wind: int) -> str:
-	"""場風/自風の数値定数を表示文字へ変換"""
-	if wind == EAST:
-		return '東'
-	if wind == SOUTH:
-		return '南'
-	if wind == WEST:
-		return '西'
-	if wind == NORTH:
-		return '北'
-	return str(wind)
-
-
-def get_game_from_session() -> Game:
-	"""セッションからゲーム状態を復元"""
-	game_data = session.get('game_data')
-	if game_data is None:
-		game = Game(num_players=4, human_player_id=0)
-		game.start_game()
-		save_game_to_session(game)
-		return game
-		
-	
-	game = Game(num_players=4, human_player_id=0)
-	game.current_turn = game_data.get('current_turn', 0)
-	game.is_game_over = game_data.get('is_game_over', False)
-	game.wall = game_data.get('wall', [])
-	game.dora_indicator = game_data.get('dora_indicator')
-	game.dead_wall = game_data.get('dead_wall', [])
-	game.ura_dora_indicator = game_data.get('ura_dora_indicator')
-	game.round_wind = game_data.get('round_wind', EAST)
-	game.dealer_id = game_data.get('dealer_id', 0)
-	game.honba = game_data.get('honba', 0)
-	game.kyotaku_riichi = game_data.get('kyotaku_riichi', 0)
-	game.kan_count = game_data.get('kan_count', 0)
-	game.phase = game_data.get('phase', 'discard')
-	game.last_discarded = game_data.get('last_discarded')
-	game.pending_calls = game_data.get('pending_calls', [])
-	game.passed_callers = game_data.get('passed_callers', [])
-	game.current_discarder_id = game_data.get('current_discarder_id')
-
-	# プレイヤーの手牌を復元
-	players_data = game_data.get('players', [])
-	for i, p_data in enumerate(players_data):
-		game.players[i].points = p_data.get('points', game.players[i].points)
-		game.players[i].hand.tiles = p_data.get('hand', [])
-		game.players[i].discards = p_data.get('discards', [])
-		game.players[i].melds = p_data.get('melds', [])
-		# is_riichiフラグも復元
-		game.players[i].is_riichi = p_data.get('is_riichi', False)
-
-	# received_callsも復元
-	game.received_calls = game_data.get('received_calls', {})
-	game.ippatsu_eligible = game_data.get('ippatsu_eligible', [False] * game.num_players)
-	game.riichi_locked_hands = game_data.get('riichi_locked_hands', [None] * game.num_players)
-	game.riichi_wait_tiles = game_data.get('riichi_wait_tiles', [[] for _ in range(game.num_players)])
-	game.dealer_experience = game_data.get('dealer_experience', [False] * game.num_players)
-	if not any(game.dealer_experience) and 0 <= game.dealer_id < game.num_players:
-		game.dealer_experience[game.dealer_id] = True
-	game.end_game_config = game_data.get('end_game_config', game._get_end_game_config())
-	game.final_settlement = game_data.get('final_settlement')
-
-	return game
-
-
-def save_game_to_session(game: Game) -> None:
-	"""ゲーム状態をセッションに保存"""
-	session['game_data'] = game.to_json_serializable()
-
-
-def build_state_response(game: Game, result: dict | None = None) -> dict:
-	"""現在のゲーム状態をフロント向けJSONに整形"""
-	result = result or {}
-	# リーチ判定（条件分解＋デバッグ出力）
-	player0 = game.players[0]
-	is_my_turn = (game.current_turn == 0)
-	is_discard_phase = (game.phase == 'discard')
-	is_not_riichi = not getattr(player0, 'is_riichi', False)
-	is_menzen = getattr(player0, 'is_menzen', len(player0.melds) == 0)
-	is_tenpai = (player0.get_shanten() <= 0)
-
-	can_riichi = is_my_turn and is_discard_phase and is_not_riichi and is_menzen and is_tenpai
-	print(f"[DEBUG Riichi] turn:{is_my_turn}, phase:{is_discard_phase}, not_riichi:{is_not_riichi}, menzen:{is_menzen}, tenpai:{is_tenpai} -> can_riichi:{can_riichi}")
-	response_data = {
-		'current_turn': game.current_turn,
-		'phase': game.phase,
-		'points': [p.points for p in game.players],
-		'round_wind': game.round_wind,
-		'round_wind_label': wind_to_label(game.round_wind),
-		'dealer_id': game.dealer_id,
-		'honba': game.honba,
-		'kyotaku_riichi': game.kyotaku_riichi,
-		'seat_winds': game.get_seat_winds(),
-		'seat_wind_labels': [wind_to_label(w) for w in game.get_seat_winds()],
-		'awaiting_call': result.get('awaiting_call', game.phase == 'call_wait'),
-		'discarded_tile': result.get('discarded_tile', game.last_discarded),
-		'discarder_id': result.get('discarder_id', game.current_discarder_id),
-		'available_calls': result.get('available_calls', game.pending_calls),
-		'next_draw': result.get('next_draw'),
-		'player0_draw': result.get('player0_draw'),
-		'auto_log': result.get('auto_log', []),
-		'wall_count': result.get('wall_count', len(game.wall)),
-		'is_game_over': result.get('is_game_over', game.is_game_over),
-		'hands': [p.hand.to_list() for p in game.players],
-		'discards': [p.discards for p in game.players],
-		'shanten_list': [p.get_shanten() for p in game.players],
-		'dora_indicator': game.dora_indicator,
-		'dora_indicators': game.get_revealed_dora_indicators(),
-		'remaining_draws': result.get('remaining_draws', max(0, len(game.wall))),
-		'melds': [p.melds for p in game.players],
-		'agari_tiles': [game.get_agari_tiles(i) for i in range(game.num_players)],
-		'can_riichi': can_riichi,
-		'is_riichi': [p.is_riichi for p in game.players],
-		'ippatsu_eligible': game.ippatsu_eligible,
-		'furiten_list': [game.is_furiten(i) for i in range(game.num_players)],
-		'available_ankan_tiles': game.check_available_ankan(0),
-		'can_tsumo_agari': game.check_agari(0),
-	}
-	if 'ok' in result:
-		response_data['ok'] = result['ok']
-	if 'action' in result:
-		response_data['action'] = result['action']
-	if 'error' in result:
-		response_data['error'] = result['error']
-	if 'agari' in result:
-		response_data['agari'] = result['agari']
-	if 'type' in result:
-		response_data['type'] = result['type']
-	if 'player_id' in result:
-		response_data['player_id'] = result['player_id']
-	if 'win_tile' in result:
-		response_data['win_tile'] = result['win_tile']
-	if 'value' in result:
-		response_data['value'] = result['value']
-	if 'ura_dora_indicator' in result:
-		response_data['ura_dora_indicator'] = result['ura_dora_indicator']
-	if 'new_hand_started' in result:
-		response_data['new_hand_started'] = result['new_hand_started']
-	if 'point_movements' in result:
-		response_data['point_movements'] = result['point_movements']
-	if 'points_before' in result:
-		response_data['points_before'] = result['points_before']
-	if 'points_after' in result:
-		response_data['points_after'] = result['points_after']
-	if 'final_settlement' in result:
-		response_data['final_settlement'] = result['final_settlement']
-	if 'kyotaku_riichi' in result:
-		response_data['kyotaku_riichi'] = result['kyotaku_riichi']
-	return response_data
 
 
 @app.route('/reset')
