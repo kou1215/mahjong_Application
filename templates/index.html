@@ -94,6 +94,7 @@
         <button type="submit">新規対局（リセット）</button>
       </form>
       <button type="button" onclick="applyDebugTenpai()" style="margin-left:8px;">デバッグ配牌</button>
+      <button type="button" onclick="applyDebugRyukyoku()" style="margin-left:8px;">流局デバッグ</button>
     </div>
 
     <div id="opponents-row">
@@ -574,6 +575,55 @@ function canShowTsumoAction() {
       document.getElementById('gameover-message').style.display = 'none';
       setTileClickHandlers();
       alert('デバッグ配牌を適用しました（Player 0 聴牌）。');
+    }
+
+    async function applyDebugRyukyoku() {
+      const res = await fetch('/debug_ryukyoku', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      if (!res.ok) {
+        alert('流局デバッグエラー: ' + (await res.text()));
+        return;
+      }
+
+      const data = await res.json();
+      window.availableAnkanTiles = data.available_ankan_tiles || [];
+      window.canTsumoAgari = (typeof data.can_tsumo_agari !== 'undefined') ? data.can_tsumo_agari : true;
+      is_riichi = data.is_riichi || is_riichi;
+      ippatsu_eligible = data.ippatsu_eligible || ippatsu_eligible;
+      furiten_list = data.furiten_list || furiten_list;
+      setPointsFromData(data);
+      can_riichi = (typeof data.can_riichi !== 'undefined') ? data.can_riichi : can_riichi;
+      seatWindLabels = data.seat_wind_labels || seatWindLabels;
+      roundWindLabel = (typeof data.round_wind_label !== 'undefined') ? data.roundWindLabel : roundWindLabel;
+      honbaCount = (typeof data.honba !== 'undefined') ? data.honba : honbaCount;
+      kyotakuRiichi = (typeof data.kyotaku_riichi !== 'undefined') ? data.kyotaku_riichi : kyotakuRiichi;
+
+      currentTurn = data.current_turn;
+      gamePhase = data.phase;
+      window.player0_draw = data.next_draw;
+      window.shantenValues = data.shanten_list;
+      lastDrawnTile = data.next_draw;
+
+      updateHands(data.hands, data.shanten_list);
+      syncDiscardsFromServer(data);
+      displayAllMelds(data.melds || [[], [], [], []]);
+      renderAgariTiles((data.agari_tiles && data.agari_tiles[0]) ? data.agari_tiles[0] : []);
+      refreshTurnInfo();
+      renderActionArea(data.available_calls, data.discarded_tile);
+      updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
+
+      renderDoraIndicators(data.dora_indicators || (data.dora_indicator ? [data.dora_indicator] : []));
+
+      if (typeof data.remaining_draws !== 'undefined') {
+        const drawsElem = document.getElementById('remaining-draws-count');
+        if (drawsElem) drawsElem.textContent = data.remaining_draws;
+      }
+
+      document.getElementById('gameover-message').style.display = 'none';
+      setTileClickHandlers();
+      alert('流局デバッグを適用しました（山を3ツモまで減らしました）。');
     }
 
     function refreshTurnInfo() {

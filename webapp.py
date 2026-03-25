@@ -182,6 +182,21 @@ def debug_tenpai():
 	return jsonify(build_state_response(game, {'ok': True, 'action': 'debug_tenpai'}))
 
 
+@app.route('/debug_ryukyoku', methods=['POST'])
+def debug_ryukyoku():
+	"""デバッグ用: 山を3枚だけ残すように削減（流局を間近にする）"""
+	game = get_game_from_session()
+	if game is None:
+		return jsonify({'error': 'No game in progress'}), 400
+
+	# 山の枚数を3枚だけ残すように削減
+	if len(game.wall) > 3:
+		game.wall = game.wall[:3]
+
+	save_game_to_session(game)
+	return jsonify(build_state_response(game, {'ok': True, 'action': 'debug_ryukyoku'}))
+
+
 @app.route('/', methods=['GET', 'POST'])
 def index():
 	hands_view = None
