@@ -21,6 +21,7 @@
   let currentDoraIndicators = (Array.isArray(bootstrap.dora_indicators) && bootstrap.dora_indicators.length > 0)
     ? bootstrap.dora_indicators.slice()
     : (bootstrap.dora_indicator ? [bootstrap.dora_indicator] : []);
+  let gameOverAlertShown = false;
 
   window.player0_draw = null;
   window.shantenValues = Array.isArray(bootstrap.shanten_list) ? bootstrap.shanten_list : [null, null, null, null];
@@ -456,11 +457,30 @@
       if (data.is_game_over) {
         gameOverElem.style.display = 'block';
         disableTileClickHandlers();
+        if (!gameOverAlertShown) {
+          showGameOverAlert(data);
+          gameOverAlertShown = true;
+        }
       } else {
         gameOverElem.style.display = 'none';
         setTileClickHandlers();
+        gameOverAlertShown = false;
       }
     }
+  }
+
+  function showGameOverAlert(data) {
+    let message = 'ゲーム終了';
+    const ranking = data && data.final_settlement && Array.isArray(data.final_settlement.ranking)
+      ? data.final_settlement.ranking
+      : [];
+    if (ranking.length > 0) {
+      const rankingText = ranking
+        .map((r) => `${r.rank}位: P${r.player_id} ${r.points}点 (差分 ${r.delta >= 0 ? '+' : ''}${r.delta})`)
+        .join('\n');
+      message += `\n\n=== 最終スコア ===\n${rankingText}`;
+    }
+    alert(message);
   }
 
   async function applyAnkan(tile) {
@@ -563,6 +583,10 @@
   }
 
   function showAgariResult(data) {
+    if (data && data.is_game_over) {
+      return;
+    }
+
     if (data.action === 'ryukyoku') {
       const tenpai = Array.isArray(data.tenpai_players) ? data.tenpai_players.map((p) => 'P' + p).join(', ') : 'なし';
       const noten = Array.isArray(data.noten_players) ? data.noten_players.map((p) => 'P' + p).join(', ') : 'なし';

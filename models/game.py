@@ -280,16 +280,7 @@ class Game:
 
 	def _apply_agari_round_progression_for_winners(self, winner_ids: List[int]) -> None:
 		"""複数和了時の局進行を適用する。親和了者がいれば連荘。"""
-		if any(winner_id == self.dealer_id for winner_id in winner_ids):
-			self.honba += 1
-			return
-
-		self.honba = 0
-		old_dealer = self.dealer_id
-		self.dealer_id = (self.dealer_id + 1) % self.num_players
-		self._mark_dealer_experience(self.dealer_id)
-		if old_dealer == self.num_players - 1 and self.dealer_id == 0:
-			self._advance_round_wind()
+		self._settlement.apply_agari_round_progression_for_winners(winner_ids)
 
 	def _ordered_players_from_discarder(self) -> List[int]:
 		"""放銃者の次家から反時計回り順でプレイヤーIDを返す。"""
@@ -423,16 +414,8 @@ class Game:
 		}
 
 	def _handle_ryukyoku_by_wall_exhaustion(self) -> None:
-		"""山切れ流局を処理する（聴牌料→本場加算→次局/飛び終局）。"""
-		self._apply_ryukyoku_tenpai_payments()
-		self.honba += 1
-
-		cfg = self.end_game_config or {}
-		if cfg.get('end_on_negative_points', True) and any(p.points < 0 for p in self.players):
-			self._finalize_game()
-			return
-
-		self.start_game()
+		"""山切れ流局を統一処理で解決し、結果を保持する。"""
+		self.last_ryukyoku_result = self._resolve_exhaustive_draw()
 
 	def _apply_agari_point_transfer(
 		self,

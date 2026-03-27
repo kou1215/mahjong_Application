@@ -2,6 +2,8 @@
 
 from typing import Any, Dict, List, Optional
 
+from mahjong.constants import EAST, SOUTH
+
 
 class SettlementManager:
     """Handles point movements, progression after win, and game finalization."""
@@ -16,16 +18,28 @@ class SettlementManager:
         if 0 <= dealer_id < self.game.num_players:
             self.game.dealer_experience[dealer_id] = True
 
+    def _handle_round_wind_wrap(self) -> None:
+        previous_wind = self.game.round_wind
+        if previous_wind == SOUTH:
+            # 半荘は南場終了で打ち切るため、西場へは進めない。
+            return
+
+        self.game._round_state.advance_round_wind()
+        if previous_wind == EAST and self.game.round_wind == SOUTH:
+            # 南場突入時点から親経験を数え直す。
+            self.game.dealer_experience = [False] * self.game.num_players
+            self.mark_dealer_experience(self.game.dealer_id)
+
+    def _is_south_round_completed(self) -> bool:
+        return self.game.round_wind == SOUTH and all(self.game.dealer_experience)
+
     def should_end_game_after_agari(self, winner_was_dealer: bool) -> bool:
         cfg = self.game.end_game_config or {}
 
         if cfg.get("end_on_negative_points", True) and any(p.points < 0 for p in self.game.players):
             return True
 
-        if cfg.get("ignore_dealer_win_for_end", True) and winner_was_dealer:
-            return False
-
-        if cfg.get("require_all_dealers_experienced", True) and not all(self.game.dealer_experience):
+        if cfg.get("require_all_dealers_experienced", True) and not self._is_south_round_completed():
             return False
 
         if cfg.get("require_all_non_negative_points", True):
@@ -40,7 +54,7 @@ class SettlementManager:
         if cfg.get("end_on_negative_points", True) and any(p.points < 0 for p in self.game.players):
             return True
 
-        if cfg.get("require_all_dealers_experienced", True) and not all(self.game.dealer_experience):
+        if cfg.get("require_all_dealers_experienced", True) and not self._is_south_round_completed():
             return False
 
         if cfg.get("require_all_non_negative_points", True):
@@ -79,6 +93,7 @@ class SettlementManager:
     def apply_agari_round_progression(self, winner_id: int) -> None:
         if winner_id == self.game.dealer_id:
             self.game.honba += 1
+            self.mark_dealer_experience(self.game.dealer_id)
             return
 
         self.game.honba = 0
@@ -86,13 +101,28 @@ class SettlementManager:
         self.game.dealer_id = (self.game.dealer_id + 1) % self.game.num_players
         self.mark_dealer_experience(self.game.dealer_id)
         if old_dealer == self.game.num_players - 1 and self.game.dealer_id == 0:
-            self.game._round_state.advance_round_wind()
+            self._handle_round_wind_wrap()
+
+    def apply_agari_round_progression_for_winners(self, winner_ids: List[int]) -> None:
+        winner_set = set(winner_ids)
+        if self.game.dealer_id in winner_set:
+            self.game.honba += 1
+            self.mark_dealer_experience(self.game.dealer_id)
+            return
+
+        self.game.honba = 0
+        old_dealer = self.game.dealer_id
+        self.game.dealer_id = (self.game.dealer_id + 1) % self.game.num_players
+        self.mark_dealer_experience(self.game.dealer_id)
+        if old_dealer == self.game.num_players - 1 and self.game.dealer_id == 0:
+            self._handle_round_wind_wrap()
 
     def apply_ryukyoku_round_progression(self, tenpai_players: List[int]) -> None:
         dealer_in_tenpai = self.game.dealer_id in set(tenpai_players)
 
         if dealer_in_tenpai:
             self.game.honba += 1
+            self.mark_dealer_experience(self.game.dealer_id)
             return
 
         self.game.honba = 0
@@ -100,7 +130,7 @@ class SettlementManager:
         self.game.dealer_id = (self.game.dealer_id + 1) % self.game.num_players
         self.mark_dealer_experience(self.game.dealer_id)
         if old_dealer == self.game.num_players - 1 and self.game.dealer_id == 0:
-            self.game._round_state.advance_round_wind()
+            self._handle_round_wind_wrap()
 
     def apply_ryukyoku_tenpai_payments(self, tenpai_players: List[int]) -> List[Dict[str, int]]:
         tenpai_set = set(tenpai_players)
