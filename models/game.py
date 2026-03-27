@@ -290,6 +290,93 @@ class Game:
 		"""供託リーチ棒を和了者へ渡す。"""
 		return self._settlement.apply_kyotaku_to_winner(winner_id)
 
+	def _is_player_tenpai(self, player_id: int) -> bool:
+		"""通常の聴牌判定（和了可能な待ち牌が1つ以上あるか）を返す。"""
+		if player_id < 0 or player_id >= self.num_players:
+			return False
+		return len(self.get_agari_tiles(player_id)) > 0
+
+	def _apply_ryukyoku_tenpai_payments(self) -> Dict[str, Any]:
+		"""流局時のノーテン罰符（計3000点）を適用する。
+		
+		ルール：
+		- テンパイ者とノーテン者がいる場合のみ適用
+		- ノーテン者が非テンパイ者から3000点を等分で受け取る
+		- テンパイ者がノーテン者に等分で3000点を支払う
+		"""
+		tenpai_ids = [pid for pid in range(self.num_players) if self._is_player_tenpai(pid)]
+		noten_ids = [pid for pid in range(self.num_players) if pid not in tenpai_ids]
+
+		movements: List[Dict[str, int]] = []
+		tenpai_count = len(tenpai_ids)
+		noten_count = len(noten_ids)
+
+		# テンパイ者がいない、またはテンパイ者のみの場合は支払いなし
+		if tenpai_count == 0 or noten_count == 0:
+			return {
+				'tenpai_ids': tenpai_ids,
+				'noten_ids': noten_ids,
+				'movements': movements,
+			}
+
+		# テンパイ者が4人（全員テンパイ）の場合も支払いなし
+		if tenpai_count == self.num_players:
+			return {
+				'tenpai_ids': tenpai_ids,
+				'noten_ids': noten_ids,
+				'movements': movements,
+			}
+
+		# 总支付額は3000点固定
+		total_payment = 3000
+		
+		# ノーテン者からの徴収
+		payment_per_noten = total_payment // noten_count
+		remainder_from_noten = total_payment % noten_count
+		
+		# テンパイ者への支払い
+		gain_per_tenpai = total_payment // tenpai_count
+		remainder_to_tenpai = total_payment % tenpai_count
+
+		# ノーテン者から点数を徴収（余りは最後のノーテン者から）
+		for idx, pid in enumerate(noten_ids):
+			deduction = payment_per_noten
+			if idx == len(noten_ids) - 1:
+				deduction += remainder_from_noten
+			self.players[pid].points -= deduction
+
+		# テンパイ者に点数を配分（余りは最初のテンパイ者へ）
+		for idx, pid in enumerate(tenpai_ids):
+			gain = gain_per_tenpai
+			if idx == 0:
+				gain += remainder_to_tenpai
+			self.players[pid].points += gain
+
+		# 個別の移金記録を作成
+		for from_pid in noten_ids:
+			for to_pid in tenpai_ids:
+				# ノーテン1人あたりの支払いをテンパイ者数で等分
+				amount_per_transfer = payment_per_noten // tenpai_count
+				movements.append({'from': from_pid, 'to': to_pid, 'amount': amount_per_transfer})
+
+		return {
+			'tenpai_ids': tenpai_ids,
+			'noten_ids': noten_ids,
+			'movements': movements,
+		}
+
+	def _handle_ryukyoku_by_wall_exhaustion(self) -> None:
+		"""山切れ流局を処理する（聴牌料→本場加算→次局/飛び終局）。"""
+		self._apply_ryukyoku_tenpai_payments()
+		self.honba += 1
+
+		cfg = self.end_game_config or {}
+		if cfg.get('end_on_negative_points', True) and any(p.points < 0 for p in self.players):
+			self._finalize_game()
+			return
+
+		self.start_game()
+
 	def _apply_agari_point_transfer(
 		self,
 		winner_id: int,
@@ -420,7 +507,7 @@ class Game:
 		"""鳴きなし確定後に次プレイヤーへ進めてツモ。引いた牌を返す。"""
 		self.current_turn = (self.current_turn + 1) % self.num_players
 		if not self.wall:
-			self.last_ryukyoku_result = self._resolve_exhaustive_draw()
+			self._handle_ryukyoku_by_wall_exhaustion()
 			return None
 
 		drawn_tile = self.wall.pop()
