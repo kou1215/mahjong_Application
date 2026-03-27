@@ -4,6 +4,7 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from models.game import Game
+from mahjong.constants import EAST, SOUTH
 
 
 def test_non_riichi_player_can_open_kan_when_requirements_met():
@@ -79,6 +80,7 @@ def test_ryukyoku_can_end_game_when_conditions_satisfied():
         end_on_negative_points=True,
         ignore_dealer_win_for_end=True,
     )
+    game.round_wind = SOUTH
     game.dealer_experience = [True, True, True, True]
 
     for p in game.players:
@@ -116,3 +118,27 @@ def test_ryukyoku_does_not_end_game_when_dealer_experience_not_met():
     assert result.get('is_game_over', False) is False
     assert result.get('new_hand_started') is True
     assert game.is_game_over is False
+
+
+def test_wall_exhaustion_path_advances_round_when_dealer_noten_wraps():
+    game = Game(num_players=4, human_player_id=0)
+    game.start_game()
+
+    game.round_wind = EAST
+    game.dealer_id = 3
+    game.current_turn = 3
+    game.honba = 2
+    game.wall = []
+
+    for p in game.players:
+        p.get_shanten = lambda: 1  # type: ignore[assignment]
+
+    drawn = game._advance_turn_after_no_call()
+    result = game._consume_ryukyoku_result()
+
+    assert drawn is None
+    assert result is not None
+    assert result['action'] == 'ryukyoku'
+    assert game.dealer_id == 0
+    assert game.honba == 0
+    assert game.round_wind == SOUTH

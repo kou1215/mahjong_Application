@@ -4,6 +4,7 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from models.game import Game
+from mahjong.constants import EAST, SOUTH
 
 
 def _value_by_player_3900(*args, **kwargs):
@@ -152,6 +153,33 @@ def test_round_progression_moves_dealer_when_no_dealer_winner():
     assert result['round_result']['dealer_after'] == 1
     assert result['round_result']['honba_before'] == 3
     assert result['round_result']['honba_after'] == 0
+
+
+def test_multi_ron_advances_round_wind_when_dealer_wraps():
+    game = Game(num_players=4, human_player_id=0)
+    game.start_game()
+
+    game.round_wind = EAST
+    game.dealer_id = 3
+    game.honba = 1
+    game.current_discarder_id = 0
+    game.last_discarded = '3s'
+    game.phase = 'call_wait'
+    game.pending_calls = [
+        {'player_id': 1, 'calls': {'can_ron': True, 'can_pong': False, 'can_kan': False, 'can_chow': False}, 'chow_combos': []},
+        {'player_id': 2, 'calls': {'can_ron': True, 'can_pong': False, 'can_kan': False, 'can_chow': False}, 'chow_combos': []},
+    ]
+    game.estimate_agari_value = _value_by_player_3900  # type: ignore[assignment]
+
+    game.resolve_pending_call(player_id=2, action='ron', tiles=['3s'])
+    result = game.resolve_pending_call(player_id=1, action='ron', tiles=['3s'])
+
+    assert result['action'] == 'ron'
+    assert result['round_result']['dealer_before'] == 3
+    assert result['round_result']['dealer_after'] == 0
+    assert result['round_result']['honba_before'] == 1
+    assert result['round_result']['honba_after'] == 0
+    assert game.round_wind == SOUTH
 
 
 def test_end_game_judged_once_after_all_winner_payments():

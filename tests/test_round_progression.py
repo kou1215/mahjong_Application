@@ -78,3 +78,33 @@ def test_round_wind_advances_when_dealer_wraps():
     assert result['action'] == 'ron'
     assert game.dealer_id == 0
     assert game.round_wind == SOUTH
+
+
+def test_east_to_south_wrap_resets_dealer_experience_for_south_round():
+    game = Game(num_players=4, human_player_id=0)
+    game.start_game()
+
+    game.round_wind = EAST
+    game.dealer_id = 3
+    game.dealer_experience = [True, True, True, True]
+
+    game._apply_agari_round_progression(winner_id=0)
+
+    assert game.dealer_id == 0
+    assert game.round_wind == SOUTH
+    assert game.dealer_experience == [True, False, False, False]
+
+
+def test_south_wrap_keeps_round_wind_and_meets_hanchan_end_condition():
+    game = Game(num_players=4, human_player_id=0)
+    game.start_game()
+
+    game.round_wind = SOUTH
+    game.dealer_id = 3
+    game.dealer_experience = [True, True, True, True]
+
+    game._apply_agari_round_progression(winner_id=0)
+
+    assert game.dealer_id == 0
+    assert game.round_wind == SOUTH
+    assert game._should_end_game_after_agari(winner_id=0, winner_was_dealer=False) is True

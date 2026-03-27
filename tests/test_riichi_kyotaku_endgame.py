@@ -3,6 +3,7 @@ import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
+from mahjong.constants import SOUTH
 from models.game import Game
 
 
@@ -64,6 +65,7 @@ def test_end_game_when_configured_conditions_are_satisfied():
     )
     game.dealer_experience = [True, True, True, True]
     game.dealer_id = 0
+    game.round_wind = SOUTH
 
     for p in game.players:
         p.points = 25000
@@ -83,7 +85,7 @@ def test_end_game_when_configured_conditions_are_satisfied():
     assert 'ranking' in result['final_settlement']
 
 
-def test_dealer_win_does_not_end_game_under_current_rule():
+def test_dealer_win_ends_game_when_it_completes_south_round_experience():
     game = Game(num_players=4, human_player_id=0)
     game.start_game()
 
@@ -92,8 +94,9 @@ def test_dealer_win_does_not_end_game_under_current_rule():
         require_all_non_negative_points=True,
         ignore_dealer_win_for_end=True,
     )
-    game.dealer_experience = [True, True, True, True]
+    game.dealer_experience = [False, True, True, True]
     game.dealer_id = 0
+    game.round_wind = SOUTH
 
     for p in game.players:
         p.points = 25000
@@ -106,9 +109,8 @@ def test_dealer_win_does_not_end_game_under_current_rule():
     result = game.check_and_calculate_win(player_id=winner_id, win_tile='1m', is_tsumo=False)
 
     assert result['agari'] is True
-    assert result.get('new_hand_started') is True
-    assert result.get('is_game_over', False) is False
-    assert game.is_game_over is False
+    assert result.get('is_game_over') is True
+    assert game.is_game_over is True
 
 
 def test_game_ends_if_any_player_drops_below_zero_after_agari():
