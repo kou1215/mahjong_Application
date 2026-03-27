@@ -1,3 +1,5 @@
+import os
+
 from flask import Flask, render_template, request, session, redirect, url_for, jsonify
 from models.game import Game
 from models.tile_utils import format_hand_compact
@@ -12,6 +14,19 @@ from web_services import (
 app = Flask(__name__)
 # セッション用のシークレットキー（本番ではより安全な値に）
 app.secret_key = 'your_secret_key_here'
+WEB_DEBUG_LOG = os.environ.get('MAHJONG_WEB_DEBUG', '0') == '1'
+
+
+def debug_log(message: str) -> None:
+	if WEB_DEBUG_LOG:
+		print(message)
+
+
+def error_response(message: str, status_code: int = 400, code: str | None = None):
+	payload = {'error': message}
+	if code:
+		payload['code'] = code
+	return jsonify(payload), status_code
 
 
 @app.route('/reset')
@@ -25,12 +40,12 @@ def debug_tenpai():
 	"""デバッグ用: Player0 に聴牌配牌を与えて局を再構成"""
 	game = get_game_from_session()
 	if game is None:
-		return jsonify({'error': 'No game in progress'}), 400
+		return error_response('ゲームが開始されていません。', code='NO_GAME')
 
 	try:
 		game.start_debug_tenpai_for_player0()
 	except ValueError as e:
-		return jsonify({'error': str(e)}), 400
+		return error_response(str(e), code='INVALID_DEBUG_HAND')
 
 	save_game_to_session(game)
 	return jsonify(build_state_response(game, {'ok': True, 'action': 'debug_tenpai'}))
@@ -51,7 +66,7 @@ def index():
 	hands_view = []
 	for player in game.players:
 		shanten_val = player.get_shanten()
-		print(f"[DEBUG] Player {player.player_id}: shanten={shanten_val}, hand={player.hand.to_list()}")
+		debug_log(f"[DEBUG] Player {player.player_id}: shanten={shanten_val}, hand={player.hand.to_list()}")
 		hands_view.append({
 			'player': player.player_id,
 			'tiles': player.hand.to_list(),
@@ -78,6 +93,10 @@ def index():
 		'index.html',
 		turns=0,
 		hands_view=hands_view,
+		discards=[p.discards for p in game.players],
+		melds=[p.melds for p in game.players],
+		shanten_list=[p.get_shanten() for p in game.players],
+		agari_tiles=[game.get_agari_tiles(i) for i in range(game.num_players)],
 		current_turn=game.current_turn,
 		phase=game.phase,
 		pending_calls=game.pending_calls,
@@ -96,6 +115,8 @@ def index():
 		kyotaku_riichi=game.kyotaku_riichi,
 		final_settlement=game.final_settlement,
 		can_riichi=can_riichi,
+		available_ankan_tiles=game.check_available_ankan(0),
+		can_tsumo_agari=game.check_agari(0),
 		is_riichi=[p.is_riichi for p in game.players],
 		ippatsu_eligible=getattr(game, 'ippatsu_eligible', [False] * game.num_players),
 		furiten_list=[game.is_furiten(i) for i in range(game.num_players)],
@@ -108,7 +129,7 @@ def discard():
 	# セッションからゲーム状態を取得
 	game = get_game_from_session()
 	if game is None:
-		return jsonify({'error': 'No game in progress'}), 400
+		return error_response('ゲームが開始されていません。', code='NO_GAME')
 
 
 	# Player 0 の捨て牌（他プレイヤーはAI自動）
@@ -117,22 +138,22 @@ def discard():
 		discard_index = int(request.form.get('discard_index'))
 		declare_riichi = request.form.get('declare_riichi', 'false').lower() == 'true'
 	except (TypeError, ValueError):
-		return jsonify({'error': 'Invalid parameters'}), 400
+		return error_response('入力パラメータが不正です。', code='INVALID_PARAMS')
 
 	if player_id != game.current_turn:
-		return jsonify({'error': f'現在の手番は Player {game.current_turn} です'}), 400
+		return error_response(f'現在の手番は Player {game.current_turn} です。', code='NOT_YOUR_TURN')
 
 	try:
 		result = game.process_discard(discard_index, declare_riichi=declare_riichi)
 	except ValueError as e:
-		return jsonify({'error': str(e)}), 400
+		return error_response(str(e), code='INVALID_DISCARD')
 	if result.get('error'):
-		return jsonify({'error': result.get('error')}), 400
+		return error_response(result.get('error'), code='GAME_RULE_ERROR')
 
 	# デバッグ用: Player 0のリーチフラグ状態を出力
-	print(f"--- DEBUG: Player 0 Riichi Status After Discard ---")
-	print(f"Flag in Object: {game.players[0].is_riichi}")
-	print(f"--------------------------------------------------")
+	debug_log('--- DEBUG: Player 0 Riichi Status After Discard ---')
+	debug_log(f"Flag in Object: {game.players[0].is_riichi}")
+	debug_log('--------------------------------------------------')
 	# ゲーム状態をセッションに保存
 	save_game_to_session(game)
 	return jsonify(build_state_response(game, result))
@@ -143,11 +164,11 @@ def check_calls():
 	"""捨て牌に対する各プレイヤーの鳴き可否を返す（フロントがボタン表示に使用）"""
 	game = get_game_from_session()
 	if game is None:
-		return jsonify({'error': 'No game in progress'}), 400
+		return error_response('ゲームが開始されていません。', code='NO_GAME')
 
 	discarded = request.json.get('discarded')
 	if not discarded:
-		return jsonify({'error': 'discarded is required'}), 400
+		return error_response('discarded は必須です。', code='MISSING_DISCARDED')
 
 	results = []
 	for pid in range(len(game.players)):
@@ -165,18 +186,18 @@ def apply_call():
 	"""フロントから鳴き実行（pong/chow/kan/ron/pass）を受け付ける"""
 	game = get_game_from_session()
 	if game is None:
-		return jsonify({'error': 'No game in progress'}), 400
+		return error_response('ゲームが開始されていません。', code='NO_GAME')
 
 	try:
 		player_id = int(request.json.get('player_id'))
 		action = request.json.get('action')
 		tiles = request.json.get('tiles', [])
 	except Exception:
-		return jsonify({'error': 'Invalid parameters'}), 400
+		return error_response('入力パラメータが不正です。', code='INVALID_PARAMS')
 
 	result = game.resolve_pending_call(player_id=player_id, action=action, tiles=tiles)
 	if not result.get('ok', False):
-		return jsonify({'error': result.get('error', 'Failed to apply call')}), 400
+		return error_response(result.get('error', '鳴き処理に失敗しました。'), code='CALL_FAILED')
 
 	save_game_to_session(game)
 	return jsonify(build_state_response(game, result))
@@ -188,7 +209,7 @@ def check_agari():
 	"""アガり判定と点数計算"""
 	game = get_game_from_session()
 	if game is None:
-		return jsonify({'error': 'No game in progress'}), 400
+		return error_response('ゲームが開始されていません。', code='NO_GAME')
 
 	try:
 		player_id = int(request.json.get('player_id', 0))
@@ -196,10 +217,10 @@ def check_agari():
 		is_tsumo = request.json.get('is_tsumo', True)
 		is_riichi = request.json.get('is_riichi', False)
 	except (TypeError, ValueError):
-		return jsonify({'error': 'Invalid parameters'}), 400
+		return error_response('入力パラメータが不正です。', code='INVALID_PARAMS')
 
 	if not win_tile:
-		return jsonify({'error': 'win_tile is required'}), 400
+		return error_response('win_tile は必須です。', code='MISSING_WIN_TILE')
 
 	# アガり判定＋点数計算＋裏ドラ
 	win_result = game.check_and_calculate_win(player_id, win_tile, is_tsumo, is_riichi=is_riichi)
@@ -210,35 +231,30 @@ def check_agari():
 # 暗槓の処理エンドポイント
 @app.route('/apply_ankan', methods=['POST'])
 def apply_ankan_route():
-    """暗槓の処理を行うエンドポイント"""
-    game = get_game_from_session()
-    if game is None:
-        return jsonify({'error': 'No game in progress'}), 400
+	"""暗槓の処理を行うエンドポイント"""
+	game = get_game_from_session()
+	if game is None:
+		return error_response('ゲームが開始されていません。', code='NO_GAME')
 
-    try:
-        player_id = int(request.json.get('player_id', 0))
-        tile = request.json.get('tile')
-    except (TypeError, ValueError):
-        return jsonify({'error': 'Invalid parameters'}), 400
+	try:
+		player_id = int(request.json.get('player_id', 0))
+		tile = request.json.get('tile')
+	except (TypeError, ValueError):
+		return error_response('入力パラメータが不正です。', code='INVALID_PARAMS')
 
-    if not tile:
-        return jsonify({'error': 'Tile is required'}), 400
+	if not tile:
+		return error_response('tile は必須です。', code='MISSING_TILE')
 
-    # 🔴 ここがポイント：既存の apply_kan を is_closed=True（暗槓）として流用！
-    # これにより、ドラめくりと嶺上牌のツモが自動で行われます。
-    success = game.apply_kan(player_id, tile, is_closed=True)
-    if not success:
-        return jsonify({'error': '暗槓を実行できませんでした'}), 400
+	# 既存の apply_kan を is_closed=True（暗槓）として流用する。
+	success = game.apply_kan(player_id, tile, is_closed=True)
+	if not success:
+		return error_response('暗槓を実行できませんでした。', code='ANKAN_FAILED')
 
-    # apply_kan の中で嶺上牌をツモっているので、手牌の一番最後の牌を「今回引いた牌」として取得する
-    player = game.players[player_id]
-    next_draw = player.hand.to_list()[-1] if player.hand.to_list() else None
+	player = game.players[player_id]
+	next_draw = player.hand.to_list()[-1] if player.hand.to_list() else None
 
-    # セッションに状態を保存
-    save_game_to_session(game)
-
-    # 🔴 フロントエンドが必要とする正しいフォーマット（build_state_response）で返す
-    return jsonify(build_state_response(game, {'ok': True, 'action': 'ankan', 'next_draw': next_draw}))
+	save_game_to_session(game)
+	return jsonify(build_state_response(game, {'ok': True, 'action': 'ankan', 'next_draw': next_draw}))
 
 if __name__ == '__main__':
 	app.run(debug=True)

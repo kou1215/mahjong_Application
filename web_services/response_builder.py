@@ -1,8 +1,17 @@
 """Response builders for web routes."""
 
+import os
+
 from mahjong.constants import EAST, SOUTH, WEST, NORTH
 
 from models.game import Game
+
+WEB_DEBUG_LOG = os.environ.get("MAHJONG_WEB_DEBUG", "0") == "1"
+
+
+def debug_log(message: str) -> None:
+    if WEB_DEBUG_LOG:
+        print(message)
 
 
 def wind_to_label(wind: int) -> str:
@@ -29,7 +38,7 @@ def build_state_response(game: Game, result: dict | None = None) -> dict:
     is_tenpai = player0.get_shanten() <= 0
 
     can_riichi = is_my_turn and is_discard_phase and is_not_riichi and is_menzen and is_tenpai
-    print(
+    debug_log(
         "[DEBUG Riichi] "
         f"turn:{is_my_turn}, phase:{is_discard_phase}, not_riichi:{is_not_riichi}, "
         f"menzen:{is_menzen}, tenpai:{is_tenpai} -> can_riichi:{can_riichi}"

@@ -2,6 +2,19 @@
 
 最終更新: 2026-03-25
 
+## P0完了状況 (2026-03-27)
+- Q1 完了: `docs/rules/current-spec.md` を新規作成し、実装済み/未実装を明記
+- Q2 完了: 局進行回帰テストを `tests/test_round_flow_regression.py` に6件追加
+- Q3 完了: 重要分岐テストを `tests/test_ryukyoku_and_critical_branches.py` に6件追加
+- R1 完了: 流局時のテンパイ料/親継続・親移動/終局判定を実装
+- 検証結果: `python -m pytest -q` で 47 passed
+
+## Phase 4実施状況 (2026-03-27)
+- U1 完了: `templates/index.html` のインラインJSを `static/js/game-ui.js` へ分離
+- U2 完了: APIレスポンス契約を `docs/api/state-response.md` に明文化
+- U3 完了: `webapp.py` のエラーレスポンスを `error/code` 形式へ統一
+- U4 完了: `webapp.py` / `web_services/response_builder.py` / `models/game.py` のデバッグ出力を整理し、`MAHJONG_WEB_DEBUG=1` でのみ詳細ログを有効化
+
 ## 目的
 本ロードマップは、現状の実装を安定運用可能な品質まで引き上げ、ルール網羅・AI強化・UI保守性向上を段階的に進めるための実行計画です。
 
