@@ -17,7 +17,7 @@ def _mock_value(*args, **kwargs):
     }
 
 
-def test_ron_resolves_immediately_ignoring_other_pending_choices():
+def test_ron_waits_until_all_pending_callers_respond():
     game = Game(num_players=4, human_player_id=0)
     game.start_game()
     game.estimate_agari_value = _mock_value  # type: ignore[assignment]
@@ -32,8 +32,13 @@ def test_ron_resolves_immediately_ignoring_other_pending_choices():
     result = game.resolve_pending_call(player_id=1, action='ron', tiles=['1m'])
 
     assert result['ok'] is True
-    assert result['action'] == 'ron'
-    assert result['agari'] is True
+    assert result['action'] == 'waiting'
+    assert result['awaiting_call'] is True
+
+    result2 = game.resolve_pending_call(player_id=2, action='pass', tiles=[])
+    assert result2['ok'] is True
+    assert result2['action'] == 'ron'
+    assert result2['agari'] is True
 
 
 def test_pong_resolves_immediately_when_no_ron_candidate_remains():

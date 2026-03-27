@@ -726,17 +726,7 @@ function canShowTsumoAction() {
       updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
 
       if (data.agari || data.action === 'ron') {
-        showAgariResult({
-          agari: !!data.agari,
-          value: data.value,
-          player_id: data.player_id,
-          win_tile: data.win_tile,
-          is_tsumo: false,
-          ura_dora_indicator: data.ura_dora_indicator,
-          point_movements: data.point_movements,
-          points_after: data.points_after,
-          final_settlement: data.final_settlement,
-        });
+        showAgariResult(data);
       }
 
       currentTurn = data.current_turn;
@@ -912,16 +902,44 @@ function canShowTsumoAction() {
 
     function showAgariResult(data) {
       if (!data.agari) { alert('アガっていません'); return; }
-      const value = data.value;
-      if (!value || !value.valid) {
-        alert('アガリが成立していません: ' + (value ? value.error : 'Unknown error'));
+      const winners = (Array.isArray(data.winners) && data.winners.length > 0)
+        ? data.winners
+        : [{
+            player_id: data.player_id,
+            win_tile: data.win_tile,
+            value: data.value,
+            point_movements: data.point_movements || [],
+            ura_dora_indicator: data.ura_dora_indicator,
+          }];
+
+      const invalidWinner = winners.find(w => !w.value || !w.value.valid);
+      if (invalidWinner) {
+        alert('アガリが成立していません: ' + (invalidWinner.value ? invalidWinner.value.error : 'Unknown error'));
         return;
       }
-      let message = `★ アガり成功！\n\n翻数: ${value.han}翻\n符数: ${value.fu}符\n点数: ${value.cost.main}点（全員から合計 ${value.cost.total}点）\n限度: ${value.limit}\n役: ${value.yaku.join(', ')}`;
-      message += `\n裏ドラ表示牌: ${data.ura_dora_indicator ? data.ura_dora_indicator : 'なし'}`;
-      if (Array.isArray(data.point_movements) && data.point_movements.length > 0) {
-        const movementLines = data.point_movements.map(m => `Player ${m.from} -> Player ${m.to}: ${m.amount}点`);
-        message += `\n\n点数移動:\n${movementLines.join('\n')}`;
+
+      let message = `★ アガり成功！${winners.length > 1 ? '（複数ロン）' : ''}`;
+      winners.forEach((winner, idx) => {
+        const value = winner.value;
+        message += `\n\n[和了者 ${idx + 1}] Player ${winner.player_id}`;
+        message += `\n和了牌: ${winner.win_tile}`;
+        message += `\n翻数: ${value.han}翻`;
+        message += `\n符数: ${value.fu}符`;
+        message += `\n点数: ${value.cost.main}点（全員から合計 ${value.cost.total}点）`;
+        message += `\n限度: ${value.limit}`;
+        message += `\n役: ${value.yaku.join(', ')}`;
+        message += `\n裏ドラ表示牌: ${winner.ura_dora_indicator ? winner.ura_dora_indicator : 'なし'}`;
+        if (Array.isArray(winner.point_movements) && winner.point_movements.length > 0) {
+          const movementLines = winner.point_movements.map(m => `Player ${m.from} -> Player ${m.to}: ${m.amount}点`);
+          message += `\n点数移動:\n${movementLines.join('\n')}`;
+        }
+      });
+
+      if (data.round_result && Array.isArray(data.round_result.total_point_movements)) {
+        const totalLines = data.round_result.total_point_movements
+          .map(m => `Player ${m.from} -> Player ${m.to}: ${m.amount}点`)
+          .join('\n');
+        message += `\n\n局全体の点数移動:\n${totalLines}`;
       }
       if (Array.isArray(data.points_after)) {
         message += `\n\n持ち点: ${data.points_after.map((pt, i) => `P${i}=${pt}`).join(' / ')}`;
