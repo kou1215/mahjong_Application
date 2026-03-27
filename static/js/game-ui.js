@@ -1,0 +1,666 @@
+(function () {
+  'use strict';
+
+  const bootstrap = window.__MAHJONG_INITIAL_STATE || {};
+
+  let riichiMode = false;
+  let currentTurn = Number.isInteger(bootstrap.current_turn) ? bootstrap.current_turn : 0;
+  let gamePhase = bootstrap.phase || 'discard';
+  let discards = Array.isArray(bootstrap.discards) ? bootstrap.discards : [[], [], [], []];
+  let lastDrawnTile = null;
+
+  let is_riichi = Array.isArray(bootstrap.is_riichi) ? bootstrap.is_riichi : [false, false, false, false];
+  let ippatsu_eligible = Array.isArray(bootstrap.ippatsu_eligible) ? bootstrap.ippatsu_eligible : [false, false, false, false];
+  let furiten_list = Array.isArray(bootstrap.furiten_list) ? bootstrap.furiten_list : [false, false, false, false];
+  let can_riichi = !!bootstrap.can_riichi;
+  let seatWindLabels = Array.isArray(bootstrap.seat_wind_labels) ? bootstrap.seat_wind_labels : ['東', '南', '西', '北'];
+  let roundWindLabel = bootstrap.round_wind_label || '東';
+  let playerPoints = Array.isArray(bootstrap.points) ? bootstrap.points : [25000, 25000, 25000, 25000];
+  let kyotakuRiichi = Number.isInteger(bootstrap.kyotaku_riichi) ? bootstrap.kyotaku_riichi : 0;
+  let honbaCount = Number.isInteger(bootstrap.honba) ? bootstrap.honba : 0;
+
+  window.player0_draw = null;
+  window.shantenValues = Array.isArray(bootstrap.shanten_list) ? bootstrap.shanten_list : [null, null, null, null];
+  window.availableAnkanTiles = Array.isArray(bootstrap.available_ankan_tiles) ? bootstrap.available_ankan_tiles : [];
+  window.canTsumoAgari = !!bootstrap.can_tsumo_agari;
+
+  function handleImageError(element, tileName) {
+    if (element.src.endsWith('.png')) {
+      element.onerror = null;
+      element.src = '/static/tiles/' + tileName + '.svg';
+    }
+  }
+
+  function toggleRiichi() {
+    const riichiBtn = document.getElementById('riichi-btn');
+    riichiMode = !riichiMode;
+    if (!riichiBtn) {
+      return;
+    }
+    if (riichiMode) {
+      riichiBtn.style.backgroundColor = '#ff9800';
+      riichiBtn.innerText = 'リーチ宣言中！';
+    } else {
+      riichiBtn.style.backgroundColor = '#9c27b0';
+      riichiBtn.innerText = '🔥 リーチ';
+    }
+  }
+
+  function parseErrorMessage(response, fallback) {
+    return response.text().then((text) => {
+      try {
+        const data = JSON.parse(text);
+        return data.error || fallback;
+      } catch (_e) {
+        return text || fallback;
+      }
+    });
+  }
+
+  function setPointsFromData(data) {
+    if (data && Array.isArray(data.points)) {
+      playerPoints = data.points;
+    }
+  }
+
+  function refreshTurnInfo() {
+    const turnElem = document.getElementById('turn-player');
+    const phaseElem = document.getElementById('phase-text');
+    const roundWindElem = document.getElementById('round-wind-text');
+    const honbaElem = document.getElementById('honba-count');
+    const kyotakuElem = document.getElementById('kyotaku-count');
+    if (turnElem) turnElem.textContent = String(currentTurn);
+    if (phaseElem) phaseElem.textContent = gamePhase;
+    if (roundWindElem) roundWindElem.textContent = roundWindLabel;
+    if (honbaElem) honbaElem.textContent = String(honbaCount);
+    if (kyotakuElem) kyotakuElem.textContent = String(kyotakuRiichi);
+  }
+
+  function updatePlayerStatusBadges(isRiichiList, ippatsuList, furitenList) {
+    for (let p = 0; p < 4; p++) {
+      const labelElem = (p === 0)
+        ? document.querySelector('.my-label')
+        : document.querySelector('#opponent-' + p + ' .opponent-label');
+      if (!labelElem) continue;
+
+      const windLabel = (seatWindLabels && seatWindLabels[p]) ? seatWindLabels[p] : '';
+      const points = (playerPoints && typeof playerPoints[p] !== 'undefined') ? playerPoints[p] : 0;
+      const baseText = (p === 0)
+        ? ('あなた (Player 0) [' + windLabel + '] ' + points + '点')
+        : ('Player ' + p + ' [' + windLabel + '] ' + points + '点');
+      let html = baseText;
+      if (isRiichiList && isRiichiList[p]) {
+        html += ' <span class="status-badge riichi-badge">リーチ</span>';
+      }
+      if (ippatsuList && ippatsuList[p]) {
+        html += ' <span class="status-badge ippatsu-badge">一発有効中</span>';
+      }
+      if (furitenList && furitenList[p]) {
+        html += ' <span class="status-badge furiten-badge">フリテン</span>';
+      }
+      labelElem.innerHTML = html;
+    }
+  }
+
+  function renderDiscards(player) {
+    const div = document.getElementById('discards-' + player);
+    if (!div) return;
+    div.innerHTML = '';
+    (discards[player] || []).forEach((t) => {
+      const img = document.createElement('img');
+      img.src = '/static/tiles/' + t + '.png';
+      img.alt = t;
+      img.onerror = function () { handleImageError(this, t); };
+      div.appendChild(img);
+    });
+  }
+
+  function syncDiscardsFromServer(data) {
+    if (!data || !Array.isArray(data.discards)) return;
+    discards = data.discards;
+    for (let p = 0; p < discards.length; p++) {
+      renderDiscards(p);
+    }
+  }
+
+  function renderDoraIndicators(doraIndicators) {
+    const wrap = document.getElementById('dora-indicators-wrap');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+
+    const indicators = Array.isArray(doraIndicators) ? doraIndicators : [];
+    indicators.forEach((tile) => {
+      const img = document.createElement('img');
+      img.className = 'tile dora-tile';
+      img.style.width = '40px';
+      img.src = '/static/tiles/' + tile + '.png';
+      img.alt = tile;
+      img.onerror = function () { handleImageError(this, tile); };
+      wrap.appendChild(img);
+    });
+  }
+
+  function updateHands(hands, shantenList) {
+    if (!Array.isArray(hands)) return;
+
+    for (let p = 0; p < hands.length; ++p) {
+      const row = document.getElementById('tiles-row-' + p);
+      if (!row) continue;
+      row.innerHTML = '';
+
+      if (p === 0) {
+        const hand = hands[0];
+        const drawTile = window.player0_draw;
+
+        if (hand.length === 14 && drawTile) {
+          const drawIdx = hand.lastIndexOf(drawTile);
+          const normalTiles = [];
+          let tsumoTileNode = null;
+          hand.forEach((t, i) => {
+            const img = document.createElement('img');
+            img.className = 'tile clickable';
+            img.setAttribute('data-player', 0);
+            img.setAttribute('data-index', i);
+            img.src = '/static/tiles/' + t + '.png';
+            img.alt = t;
+            img.onerror = function () { handleImageError(this, t); };
+            if (i === drawIdx) {
+              img.classList.add('tsumo-tile');
+              tsumoTileNode = img;
+            } else {
+              normalTiles.push(img);
+            }
+          });
+          normalTiles.forEach((node) => row.appendChild(node));
+          if (tsumoTileNode) row.appendChild(tsumoTileNode);
+        } else {
+          hand.forEach((t, i) => {
+            const img = document.createElement('img');
+            img.className = 'tile clickable';
+            img.setAttribute('data-player', 0);
+            img.setAttribute('data-index', i);
+            img.src = '/static/tiles/' + t + '.png';
+            img.alt = t;
+            img.onerror = function () { handleImageError(this, t); };
+            row.appendChild(img);
+          });
+        }
+      } else {
+        const hand = hands[p];
+        for (let i = 0; i < hand.length; ++i) {
+          const t = hand[i];
+          const img = document.createElement('img');
+          img.className = 'tile opponent-tile';
+          img.setAttribute('data-player', p);
+          img.setAttribute('data-index', i);
+          img.src = '/static/tiles/' + t + '.png';
+          img.alt = t;
+          img.onerror = function () { handleImageError(this, t); };
+          row.appendChild(img);
+        }
+      }
+
+      const shantenSpan = document.getElementById('shanten-' + p);
+      if (shantenSpan) {
+        shantenSpan.innerText = (shantenList && shantenList[p] !== undefined) ? shantenList[p] : '?';
+      }
+    }
+  }
+
+  function renderMeldsForPlayer(playerId, melds) {
+    const area = document.getElementById(playerId === 0 ? 'melds-display-area' : ('melds-display-area-' + playerId));
+    if (!area) return;
+    area.innerHTML = '';
+
+    if (!melds || melds.length === 0) return;
+
+    const title = document.createElement('div');
+    title.innerText = '副露:';
+    title.style.fontWeight = 'bold';
+    title.style.marginBottom = '6px';
+    title.style.fontSize = playerId === 0 ? '1em' : '0.85em';
+    area.appendChild(title);
+
+    melds.forEach((meld) => {
+      const box = document.createElement('div');
+      box.style.display = 'flex';
+      box.style.gap = '4px';
+      box.style.marginBottom = '4px';
+
+      const tilesToRender = meld.tiles ? meld.tiles : meld;
+      tilesToRender.forEach((tile) => {
+        const img = document.createElement('img');
+        img.className = 'tile';
+        if (playerId === 0) {
+          img.style.width = '40px';
+          img.style.height = '50px';
+        } else {
+          img.style.width = '24px';
+          img.style.height = '34px';
+        }
+        img.src = '/static/tiles/' + tile + '.png';
+        img.alt = tile;
+        img.onerror = function () { handleImageError(this, tile); };
+        box.appendChild(img);
+      });
+      area.appendChild(box);
+    });
+  }
+
+  function displayAllMelds(allMelds) {
+    for (let p = 0; p < 4; p++) {
+      renderMeldsForPlayer(p, (allMelds && allMelds[p]) ? allMelds[p] : []);
+    }
+  }
+
+  function renderAgariTiles(agariTiles) {
+    const area = document.getElementById('agari-tiles-area');
+    if (!area) return;
+    area.innerHTML = '';
+
+    if (!agariTiles || agariTiles.length === 0) {
+      return;
+    }
+
+    const title = document.createElement('div');
+    title.innerText = '待ち牌:';
+    title.style.fontWeight = 'bold';
+    title.style.marginBottom = '4px';
+    area.appendChild(title);
+
+    const row = document.createElement('div');
+    row.style.display = 'flex';
+    row.style.gap = '4px';
+    row.style.justifyContent = 'center';
+
+    agariTiles.forEach((tile) => {
+      const img = document.createElement('img');
+      img.className = 'tile';
+      img.style.width = '30px';
+      img.style.height = '42px';
+      img.src = '/static/tiles/' + tile + '.png';
+      img.alt = tile;
+      img.onerror = function () { handleImageError(this, tile); };
+      row.appendChild(img);
+    });
+
+    area.appendChild(row);
+  }
+
+  function canShowTsumoAction() {
+    return currentTurn === 0 && gamePhase === 'discard' && !!lastDrawnTile && window.canTsumoAgari;
+  }
+
+  function renderSelfActions() {
+    const area = document.getElementById('available-calls-area');
+    if (!area) return;
+    area.innerHTML = '';
+
+    const canTsumo = canShowTsumoAction();
+    const canAnkan = window.availableAnkanTiles && Array.isArray(window.availableAnkanTiles) && window.availableAnkanTiles.length > 0;
+
+    if (currentTurn !== 0 || gamePhase !== 'discard') {
+      return;
+    }
+    if (!canTsumo && !canAnkan) {
+      return;
+    }
+
+    const box = document.createElement('div');
+    box.style.margin = '6px 0';
+    box.style.padding = '6px';
+    box.style.background = 'rgba(255,255,255,0.05)';
+    box.style.borderRadius = '6px';
+
+    const label = document.createElement('strong');
+    label.innerText = 'Player 0: ';
+    box.appendChild(label);
+
+    if (canTsumo) {
+      const tsumoBtn = document.createElement('button');
+      tsumoBtn.innerText = 'ツモ';
+      tsumoBtn.onclick = () => checkAgari();
+      box.appendChild(tsumoBtn);
+    }
+
+    if (canAnkan) {
+      window.availableAnkanTiles.forEach((tile) => {
+        const ankanBtn = document.createElement('button');
+        ankanBtn.innerText = '暗槓 ' + tile;
+        ankanBtn.onclick = () => applyAnkan(tile);
+        ankanBtn.style.marginLeft = '8px';
+        box.appendChild(ankanBtn);
+      });
+    }
+
+    area.appendChild(box);
+  }
+
+  function renderAvailableCalls(availableCalls, discardedTile) {
+    const area = document.getElementById('available-calls-area');
+    if (!area) return;
+    area.innerHTML = '';
+    const title = document.createElement('div');
+    title.innerText = '鳴き可能: 最近の捨て牌 ' + (discardedTile || '');
+    area.appendChild(title);
+
+    availableCalls.forEach((entry) => {
+      const pid = entry.player_id;
+      const calls = entry.calls;
+      const box = document.createElement('div');
+      box.style.margin = '6px 0';
+      box.style.padding = '6px';
+      box.style.background = 'rgba(255,255,255,0.05)';
+      box.style.borderRadius = '6px';
+      const label = document.createElement('strong');
+      label.innerText = 'Player ' + pid + ':';
+      box.appendChild(label);
+
+      if (calls.can_pong) {
+        const b = document.createElement('button');
+        b.innerText = 'ポン';
+        b.onclick = () => applyCall(pid, 'pong', [discardedTile]);
+        box.appendChild(b);
+      }
+
+      if (calls.can_chow && entry.chow_combos && entry.chow_combos.length > 0) {
+        entry.chow_combos.forEach((combo) => {
+          const cb = document.createElement('button');
+          cb.innerText = 'チー ' + combo.join(' ');
+          cb.onclick = () => applyCall(pid, 'chow', combo);
+          box.appendChild(cb);
+        });
+      }
+
+      if (calls.can_kan) {
+        const kb = document.createElement('button');
+        kb.innerText = 'カン';
+        kb.onclick = () => applyCall(pid, 'kan', [discardedTile]);
+        box.appendChild(kb);
+      }
+
+      if (calls.can_ron) {
+        const rb = document.createElement('button');
+        rb.innerText = 'ロン';
+        rb.onclick = () => applyCall(pid, 'ron', [discardedTile]);
+        box.appendChild(rb);
+      }
+
+      const pb = document.createElement('button');
+      pb.innerText = 'スルー';
+      pb.onclick = () => applyCall(pid, 'pass', []);
+      box.appendChild(pb);
+
+      area.appendChild(box);
+    });
+  }
+
+  function renderActionArea(availableCalls, discardedTile) {
+    if (availableCalls && availableCalls.length > 0) {
+      renderAvailableCalls(availableCalls, discardedTile);
+      return;
+    }
+    renderSelfActions();
+  }
+
+  function applyCommonStateFromData(data) {
+    is_riichi = data.is_riichi || is_riichi;
+    ippatsu_eligible = data.ippatsu_eligible || ippatsu_eligible;
+    furiten_list = data.furiten_list || furiten_list;
+    setPointsFromData(data);
+    can_riichi = (typeof data.can_riichi !== 'undefined') ? data.can_riichi : can_riichi;
+    seatWindLabels = data.seat_wind_labels || seatWindLabels;
+    roundWindLabel = (typeof data.round_wind_label !== 'undefined') ? data.round_wind_label : roundWindLabel;
+    honbaCount = (typeof data.honba !== 'undefined') ? data.honba : honbaCount;
+    kyotakuRiichi = (typeof data.kyotaku_riichi !== 'undefined') ? data.kyotaku_riichi : kyotakuRiichi;
+    window.availableAnkanTiles = data.available_ankan_tiles || window.availableAnkanTiles || [];
+    window.canTsumoAgari = (typeof data.can_tsumo_agari !== 'undefined') ? data.can_tsumo_agari : window.canTsumoAgari;
+
+    currentTurn = data.current_turn;
+    gamePhase = data.phase;
+    window.player0_draw = data.next_draw;
+    window.shantenValues = data.shanten_list;
+    lastDrawnTile = data.next_draw;
+
+    updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
+    updateHands(data.hands, data.shanten_list);
+    syncDiscardsFromServer(data);
+    displayAllMelds(data.melds || [[], [], [], []]);
+    renderAgariTiles((data.agari_tiles && data.agari_tiles[0]) ? data.agari_tiles[0] : []);
+    renderDoraIndicators(data.dora_indicators || (data.dora_indicator ? [data.dora_indicator] : []));
+    refreshTurnInfo();
+    renderActionArea(data.available_calls, data.discarded_tile);
+
+    if (typeof data.remaining_draws !== 'undefined') {
+      const drawsElem = document.getElementById('remaining-draws-count');
+      if (drawsElem) drawsElem.textContent = data.remaining_draws;
+    }
+
+    const gameOverElem = document.getElementById('gameover-message');
+    if (gameOverElem) {
+      if (data.is_game_over) {
+        gameOverElem.style.display = 'block';
+        disableTileClickHandlers();
+      } else {
+        gameOverElem.style.display = 'none';
+        setTileClickHandlers();
+      }
+    }
+  }
+
+  async function applyAnkan(tile) {
+    const res = await fetch('/apply_ankan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player_id: 0, tile: tile })
+    });
+    if (!res.ok) {
+      alert('暗槓エラー: ' + await parseErrorMessage(res, '暗槓に失敗しました。'));
+      return;
+    }
+    const data = await res.json();
+    applyCommonStateFromData(data);
+  }
+
+  async function discardTile(playerId, idx, declareRiichi) {
+    const formData = new FormData();
+    formData.append('player_id', playerId);
+    formData.append('discard_index', idx);
+    if (declareRiichi) formData.append('declare_riichi', 'true');
+
+    const res = await fetch('/discard', { method: 'POST', body: formData });
+    if (!res.ok) {
+      alert('エラー: ' + await parseErrorMessage(res, '打牌処理に失敗しました。'));
+      return;
+    }
+    const data = await res.json();
+    applyCommonStateFromData(data);
+
+    if (riichiMode) {
+      riichiMode = false;
+      const riichiBtn = document.getElementById('riichi-btn');
+      if (riichiBtn) {
+        riichiBtn.style.backgroundColor = '#9c27b0';
+        riichiBtn.innerText = '🔥 リーチ';
+      }
+    }
+  }
+
+  async function applyDebugTenpai() {
+    const res = await fetch('/debug_tenpai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    });
+    if (!res.ok) {
+      alert('デバッグ配牌エラー: ' + await parseErrorMessage(res, 'デバッグ配牌の適用に失敗しました。'));
+      return;
+    }
+    const data = await res.json();
+    applyCommonStateFromData(data);
+    alert('デバッグ配牌を適用しました（Player 0 聴牌）。');
+  }
+
+  async function applyCall(player_id, action, tiles) {
+    const res = await fetch('/apply_call', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player_id: player_id, action: action, tiles: tiles })
+    });
+    if (!res.ok) {
+      alert('鳴き実行エラー: ' + await parseErrorMessage(res, '鳴き実行に失敗しました。'));
+      return;
+    }
+
+    const data = await res.json();
+    applyCommonStateFromData(data);
+
+    if (data.agari || data.action === 'ron' || data.action === 'ryukyoku') {
+      showAgariResult(data);
+    }
+  }
+
+  async function checkAgari() {
+    if (!lastDrawnTile) {
+      alert('引いた牌がありません');
+      return;
+    }
+
+    const isActuallyRiichi = (is_riichi && is_riichi[0]) ? true : false;
+    const res = await fetch('/check_agari', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        player_id: 0,
+        win_tile: lastDrawnTile,
+        is_tsumo: true,
+        is_riichi: isActuallyRiichi
+      })
+    });
+
+    if (!res.ok) {
+      alert('エラー: ' + await parseErrorMessage(res, 'アガリ判定に失敗しました。'));
+      return;
+    }
+
+    const data = await res.json();
+    applyCommonStateFromData(data);
+    showAgariResult(data);
+  }
+
+  function showAgariResult(data) {
+    if (data.action === 'ryukyoku') {
+      const tenpai = Array.isArray(data.tenpai_players) ? data.tenpai_players.map((p) => 'P' + p).join(', ') : 'なし';
+      const noten = Array.isArray(data.noten_players) ? data.noten_players.map((p) => 'P' + p).join(', ') : 'なし';
+      let message = '流局しました。\n\n';
+      message += 'テンパイ: ' + tenpai + '\n';
+      message += 'ノーテン: ' + noten;
+      if (Array.isArray(data.point_movements) && data.point_movements.length > 0) {
+        const movementLines = data.point_movements.map((m) => `Player ${m.from} -> Player ${m.to}: ${m.amount}点`);
+        message += `\n\n点数移動:\n${movementLines.join('\n')}`;
+      }
+      alert(message);
+      return;
+    }
+
+    if (!data.agari) {
+      alert('アガっていません');
+      return;
+    }
+    const value = data.value;
+    if (!value || !value.valid) {
+      alert('アガリが成立していません: ' + (value ? value.error : 'Unknown error'));
+      return;
+    }
+
+    let message = `★ アガり成功！\n\n翻数: ${value.han}翻\n符数: ${value.fu}符\n点数: ${value.cost.main}点（全員から合計 ${value.cost.total}点）\n限度: ${value.limit}\n役: ${value.yaku.join(', ')}`;
+    message += `\n裏ドラ表示牌: ${data.ura_dora_indicator ? data.ura_dora_indicator : 'なし'}`;
+
+    if (Array.isArray(data.point_movements) && data.point_movements.length > 0) {
+      const movementLines = data.point_movements.map((m) => `Player ${m.from} -> Player ${m.to}: ${m.amount}点`);
+      message += `\n\n点数移動:\n${movementLines.join('\n')}`;
+    }
+    if (Array.isArray(data.points_after)) {
+      message += `\n\n持ち点: ${data.points_after.map((pt, i) => `P${i}=${pt}`).join(' / ')}`;
+    }
+    if (data.final_settlement && Array.isArray(data.final_settlement.ranking)) {
+      const rankingText = data.final_settlement.ranking
+        .map((r) => `${r.rank}位: P${r.player_id} ${r.points}点 (差分 ${r.delta >= 0 ? '+' : ''}${r.delta})`)
+        .join('\n');
+      message += `\n\n=== 終局精算 ===\n${rankingText}`;
+    }
+    alert(message);
+  }
+
+  function setTileClickHandlers() {
+    const riichiBtn = document.getElementById('riichi-btn');
+    if (typeof can_riichi !== 'undefined' && riichiBtn) {
+      if (can_riichi) {
+        riichiBtn.style.display = '';
+      } else {
+        riichiBtn.style.display = 'none';
+        riichiMode = false;
+      }
+    }
+
+    const isPlayer0Riichi = (typeof is_riichi !== 'undefined') ? is_riichi[0] : false;
+    const isPlayer0Turn = (currentTurn === 0);
+
+    document.querySelectorAll('img[data-player][data-index]').forEach((img) => {
+      const player = parseInt(img.getAttribute('data-player'), 10);
+      const isActive = (gamePhase !== 'call_wait') && (player === currentTurn) && !(isPlayer0Riichi && isPlayer0Turn);
+      img.classList.toggle('clickable', isActive);
+      img.style.opacity = isActive ? '1' : '0.72';
+      img.title = isActive ? '打牌できます' : ('現在の手番は Player ' + currentTurn + ' です');
+
+      img.onclick = function () {
+        if (!isActive) return;
+        if (gamePhase === 'call_wait') {
+          alert('鳴き判定中です。ポン/チー/スルーを選択してください。');
+          return;
+        }
+        const clickedPlayer = parseInt(this.getAttribute('data-player'), 10);
+        const idx = parseInt(this.getAttribute('data-index'), 10);
+        if (clickedPlayer !== currentTurn) {
+          alert('現在の手番は Player ' + currentTurn + ' です。');
+          return;
+        }
+        discardTile(clickedPlayer, idx, riichiMode);
+      };
+    });
+  }
+
+  function disableTileClickHandlers() {
+    document.querySelectorAll('img[data-player][data-index]').forEach((img) => {
+      img.onclick = null;
+      img.classList.remove('clickable');
+      img.style.opacity = '0.72';
+    });
+  }
+
+  function init() {
+    if (document.querySelectorAll('img[data-player][data-index]').length > 0) {
+      setTileClickHandlers();
+    }
+
+    refreshTurnInfo();
+    updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
+    displayAllMelds(Array.isArray(bootstrap.melds) ? bootstrap.melds : [[], [], [], []]);
+    renderAgariTiles((bootstrap.agari_tiles && bootstrap.agari_tiles[0]) ? bootstrap.agari_tiles[0] : []);
+    renderDoraIndicators(bootstrap.dora_indicators || (bootstrap.dora_indicator ? [bootstrap.dora_indicator] : []));
+    renderActionArea(bootstrap.pending_calls || [], bootstrap.last_discarded || null);
+
+    for (let p = 0; p < discards.length; ++p) {
+      renderDiscards(p);
+    }
+  }
+
+  window.handleImageError = handleImageError;
+  window.toggleRiichi = toggleRiichi;
+  window.applyDebugTenpai = applyDebugTenpai;
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

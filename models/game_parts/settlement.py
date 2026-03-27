@@ -34,6 +34,21 @@ class SettlementManager:
 
         return True
 
+    def should_end_game_after_ryukyoku(self) -> bool:
+        cfg = self.game.end_game_config or {}
+
+        if cfg.get("end_on_negative_points", True) and any(p.points < 0 for p in self.game.players):
+            return True
+
+        if cfg.get("require_all_dealers_experienced", True) and not all(self.game.dealer_experience):
+            return False
+
+        if cfg.get("require_all_non_negative_points", True):
+            if any(p.points < 0 for p in self.game.players):
+                return False
+
+        return True
+
     def build_points_snapshot(self) -> List[int]:
         return [p.points for p in self.game.players]
 
@@ -72,6 +87,55 @@ class SettlementManager:
         self.mark_dealer_experience(self.game.dealer_id)
         if old_dealer == self.game.num_players - 1 and self.game.dealer_id == 0:
             self.game._round_state.advance_round_wind()
+
+    def apply_ryukyoku_round_progression(self, tenpai_players: List[int]) -> None:
+        dealer_in_tenpai = self.game.dealer_id in set(tenpai_players)
+
+        if dealer_in_tenpai:
+            self.game.honba += 1
+            return
+
+        self.game.honba = 0
+        old_dealer = self.game.dealer_id
+        self.game.dealer_id = (self.game.dealer_id + 1) % self.game.num_players
+        self.mark_dealer_experience(self.game.dealer_id)
+        if old_dealer == self.game.num_players - 1 and self.game.dealer_id == 0:
+            self.game._round_state.advance_round_wind()
+
+    def apply_ryukyoku_tenpai_payments(self, tenpai_players: List[int]) -> List[Dict[str, int]]:
+        tenpai_set = set(tenpai_players)
+        if not tenpai_set or len(tenpai_set) == self.game.num_players:
+            return []
+
+        noten_players = [pid for pid in range(self.game.num_players) if pid not in tenpai_set]
+        if not noten_players:
+            return []
+
+        total_payment = 3000
+        payment_per_noten = total_payment // len(noten_players)
+        gain_per_tenpai = total_payment // len(tenpai_set)
+
+        movements: List[Dict[str, int]] = []
+        for pid in noten_players:
+            self.game.players[pid].points -= payment_per_noten
+
+        for pid in tenpai_set:
+            self.game.players[pid].points += gain_per_tenpai
+
+        tenpai_order = sorted(tenpai_set)
+        num_tenpai = len(tenpai_order)
+
+        for from_pid in noten_players:
+            # Evenly split this noten player's payment across all tenpai players.
+            base_share = payment_per_noten // num_tenpai
+            remainder = payment_per_noten % num_tenpai
+            for idx, to_pid in enumerate(tenpai_order):
+                share = base_share + (1 if idx < remainder else 0)
+                if share <= 0:
+                    continue
+                movements.append({"from": from_pid, "to": to_pid, "amount": share})
+
+        return movements
 
     def apply_riichi_deposit(self, player_id: int) -> bool:
         if player_id < 0 or player_id >= self.game.num_players:

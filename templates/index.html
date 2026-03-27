@@ -149,7 +149,7 @@
               <img class="tile clickable" data-player="0" data-index="{{ loop.index0 }}" src="{{ url_for('static', filename='tiles/' + t + '.png') }}" alt="{{ t }}">
             {% endfor %}
           </div>
-          <button type="button" id="riichi-btn" style="display: {% if can_riichi %}inline-block{% else %}none{% endif %}; background-color: #9c27b0; color: white; margin-right: 10px; margin-top: 8px; margin-bottom: 8px;" onclick="toggleRiichi()">🔥 リーチ</button>
+          <button type="button" id="riichi-btn" {% if not can_riichi %}hidden{% endif %} style="background-color: #9c27b0; color: white; margin-right: 10px; margin-top: 8px; margin-bottom: 8px;" onclick="toggleRiichi()">🔥 リーチ</button>
           <div id="available-calls-area" style="margin-top:12px;"></div>
         {% endif %}
       {% endif %}
@@ -1051,5 +1051,6 @@ function updateHands(hands, shantenList) {
       renderDiscards(p);
     }
   </script>
+  <script src="{{ url_for('static', filename='js/game-ui.js') }}"></script>
 </body>
 </html>

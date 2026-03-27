@@ -107,6 +107,7 @@ class Game:
 		self.ippatsu_eligible: List[bool] = [False] * self.num_players
 		self.riichi_locked_hands: List[Optional[List[str]]] = [None] * self.num_players
 		self.riichi_wait_tiles: List[List[str]] = [[] for _ in range(self.num_players)]
+		self.last_ryukyoku_result: Optional[Dict[str, Any]] = None
 		if 0 <= self.dealer_id < self.num_players:
 			self.dealer_experience[self.dealer_id] = True
 
@@ -173,6 +174,7 @@ class Game:
 		self.ippatsu_eligible = [False] * self.num_players
 		self.riichi_locked_hands = [None] * self.num_players
 		self.riichi_wait_tiles = [[] for _ in range(self.num_players)]
+		self.last_ryukyoku_result = None
 		self.kan_count = 0
 		self._mark_dealer_experience(self.dealer_id)
 
@@ -224,6 +226,7 @@ class Game:
 		self.ippatsu_eligible = [False] * self.num_players
 		self.riichi_locked_hands = [None] * self.num_players
 		self.riichi_wait_tiles = [[] for _ in range(self.num_players)]
+		self.last_ryukyoku_result = None
 		self.kan_count = 0
 
 		self.dead_wall = full_wall[-14:]
@@ -512,6 +515,45 @@ class Game:
 
 		return self._execute_highest_priority_call()
 
+	def _consume_ryukyoku_result(self) -> Optional[Dict[str, Any]]:
+		"""流局結果を一度だけ取り出す。"""
+		result = self.last_ryukyoku_result
+		self.last_ryukyoku_result = None
+		return result
+
+	def _resolve_exhaustive_draw(self) -> Dict[str, Any]:
+		"""流局（荒牌平局）時のテンパイ料・局進行・終局判定を適用する。"""
+		points_before = self._build_points_snapshot()
+		tenpai_players = [pid for pid in range(self.num_players) if self.players[pid].get_shanten() <= 0]
+		noten_players = [pid for pid in range(self.num_players) if pid not in tenpai_players]
+
+		point_movements = self._settlement.apply_ryukyoku_tenpai_payments(tenpai_players)
+		self._settlement.apply_ryukyoku_round_progression(tenpai_players)
+
+		result: Dict[str, Any] = {
+			'ok': True,
+			'action': 'ryukyoku',
+			'type': 'ryukyoku',
+			'agari': False,
+			'tenpai_players': tenpai_players,
+			'noten_players': noten_players,
+			'point_movements': point_movements,
+			'points_before': points_before,
+			'points_after': self._build_points_snapshot(),
+			'kyotaku_riichi': self.kyotaku_riichi,
+		}
+
+		if self._settlement.should_end_game_after_ryukyoku():
+			result['is_game_over'] = True
+			result['final_settlement'] = self._finalize_game()
+		else:
+			self.start_game()
+			result['new_hand_started'] = True
+
+		result['wall_count'] = len(self.wall)
+		result['remaining_draws'] = max(len(self.wall), 0)
+		return result
+
 	def _advance_turn_after_no_call(self) -> Optional[str]:
 		"""鳴きなし確定後に次プレイヤーへ進めてツモ。引いた牌を返す。"""
 		self.current_turn = (self.current_turn + 1) % self.num_players
@@ -600,6 +642,10 @@ class Game:
 				}
 
 			drawn_tile = self._advance_turn_after_no_call()
+			ryukyoku_result = self._consume_ryukyoku_result()
+			if ryukyoku_result is not None:
+				ryukyoku_result['auto_log'] = auto_log
+				return ryukyoku_result
 			self.phase = 'discard'
 			self.pending_calls = []
 			self.last_discarded = None
@@ -707,6 +753,9 @@ class Game:
 		# available_callsがなければ次のプレイヤーがツモる
 
 		drawn = self._advance_turn_after_no_call()
+		ryukyoku_result = self._consume_ryukyoku_result()
+		if ryukyoku_result is not None:
+			return ryukyoku_result
 		self.phase = 'discard'
 		self.pending_calls = []
 		self.last_discarded = None
@@ -946,19 +995,24 @@ class Game:
 			action_taken = 'chow'
 		else:
 			drawn = self._advance_turn_after_no_call()
-			auto_result = self._auto_discard_after_riichi_if_needed(drawn)
-			action_taken = 'pass'
-			response_data = {
-				'ok': True, 'action': 'pass',
-				'awaiting_call': auto_result.get('awaiting_call', False),
-				'available_calls': auto_result.get('available_calls', []),
-				'discarded_tile': auto_result.get('discarded_tile'),
-				'discarder_id': auto_result.get('discarder_id'),
-				'next_draw': auto_result.get('next_draw', drawn),
-				'auto_log': auto_result.get('auto_log', []),
-				'current_turn': self.current_turn, 'is_game_over': self.is_game_over,
-				'wall_count': len(self.wall), 'remaining_draws': max(len(self.wall), 0),
-			}
+			ryukyoku_result = self._consume_ryukyoku_result()
+			if ryukyoku_result is not None:
+				response_data = ryukyoku_result
+				action_taken = 'ryukyoku'
+			else:
+				auto_result = self._auto_discard_after_riichi_if_needed(drawn)
+				action_taken = 'pass'
+				response_data = {
+					'ok': True, 'action': 'pass',
+					'awaiting_call': auto_result.get('awaiting_call', False),
+					'available_calls': auto_result.get('available_calls', []),
+					'discarded_tile': auto_result.get('discarded_tile'),
+					'discarder_id': auto_result.get('discarder_id'),
+					'next_draw': auto_result.get('next_draw', drawn),
+					'auto_log': auto_result.get('auto_log', []),
+					'current_turn': self.current_turn, 'is_game_over': self.is_game_over,
+					'wall_count': len(self.wall), 'remaining_draws': max(len(self.wall), 0),
+				}
 
 		is_awaiting_new_call = bool(response_data.get('awaiting_call', False))
 		if not is_awaiting_new_call:
@@ -1102,7 +1156,6 @@ class Game:
 				if idx < len(self.dead_wall):
 					ura_dora = self.dead_wall[idx]
 					dora_indicators.append(self.dead_wall[idx])
-		print(f"[DEBUG] estimate_agari_value: ura_dora={ura_dora} (dead_wall={self.dead_wall})")
 		if not dora_indicators:
 			dora_indicators = None
 		effective_is_ippatsu = bool(
@@ -1137,7 +1190,6 @@ class Game:
 				'ura_dora_indicator': str | None
 			}
 		"""
-		print("[DEBUG] check_and_calculate_win called")
 		is_agari = self.check_agari(player_id)
 		player = self.players[player_id]
 		actual_is_riichi = getattr(player, 'is_riichi', False) or is_riichi
