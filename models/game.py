@@ -5,6 +5,7 @@ from typing import List, Optional, Dict, Any
 
 from models.tile_utils import build_wall
 from models.player import Player, AIPlayer
+from models.game_parts import RoundStateManager, SettlementManager
 from logic.agari import AgariChecker
 from logic.calls import CallChecker, CallAction
 from mahjong.constants import EAST, SOUTH, WEST, NORTH
@@ -89,6 +90,8 @@ class Game:
 			'end_on_negative_points': True,
 			'ignore_dealer_win_for_end': True,
 		}
+		self._round_state = RoundStateManager(self)
+		self._settlement = SettlementManager(self)
 		self._agari_checker = AgariChecker()
 		self._call_checker = CallChecker()
 		self.last_discarded: Optional[str] = None
@@ -124,56 +127,23 @@ class Game:
 
 	def _get_end_game_config(self) -> Dict[str, bool]:
 		"""現在の終局条件設定を返す。"""
-		return dict(self.end_game_config)
+		return self._settlement.get_end_game_config()
 
 	def _mark_dealer_experience(self, dealer_id: int) -> None:
 		"""指定プレイヤーが親を経験済みであることを記録する。"""
-		if 0 <= dealer_id < self.num_players:
-			self.dealer_experience[dealer_id] = True
+		self._settlement.mark_dealer_experience(dealer_id)
 
 	def _should_end_game_after_agari(self, winner_id: int, winner_was_dealer: bool) -> bool:
 		"""和了後に終局すべきかを設定に基づいて判定する。"""
-		cfg = self.end_game_config or {}
-
-		# 誰かが飛んだ（0点未満）場合は、和了後の点数移動を反映したうえで即終局。
-		if cfg.get('end_on_negative_points', True) and any(p.points < 0 for p in self.players):
-			return True
-
-		if cfg.get('ignore_dealer_win_for_end', True) and winner_was_dealer:
-			return False
-
-		if cfg.get('require_all_dealers_experienced', True) and not all(self.dealer_experience):
-			return False
-
-		if cfg.get('require_all_non_negative_points', True):
-			if any(p.points < 0 for p in self.players):
-				return False
-
-		return True
+		return self._settlement.should_end_game_after_agari(winner_was_dealer)
 
 	def _build_final_settlement(self) -> Dict[str, Any]:
 		"""終局時の精算情報（順位・最終点・差分）を作成する。"""
-		sorted_players = sorted(self.players, key=lambda p: (-p.points, p.player_id))
-		ranking: List[Dict[str, int]] = []
-		for rank, p in enumerate(sorted_players, start=1):
-			ranking.append({
-				'rank': rank,
-				'player_id': p.player_id,
-				'points': p.points,
-				'delta': p.points - 25000,
-			})
-
-		return {
-			'final_points': self._build_points_snapshot(),
-			'ranking': ranking,
-			'kyotaku_riichi': self.kyotaku_riichi,
-		}
+		return self._settlement.build_final_settlement()
 
 	def _finalize_game(self) -> Dict[str, Any]:
 		"""終局処理を確定して精算情報を返す。"""
-		self.is_game_over = True
-		self.final_settlement = self._build_final_settlement()
-		return self.final_settlement
+		return self._settlement.finalize_game()
 
 	def _initialize_players(self) -> None:
 		"""プレイヤーを初期化"""
@@ -283,16 +253,7 @@ class Game:
 
 	def _get_revealed_dora_indicators(self) -> List[str]:
 		"""この局で有効なドラ表示牌一覧を返す（カン分含む）。"""
-		if not self.dead_wall:
-			return []
-
-		indicators: List[str] = []
-		max_revealed = 1 + max(self.kan_count, 0)
-		for i in range(max_revealed):
-			idx = 4 + 2 * i
-			if idx < len(self.dead_wall):
-				indicators.append(self.dead_wall[idx])
-		return indicators
+		return self._round_state.get_revealed_dora_indicators()
 
 	def get_revealed_dora_indicators(self) -> List[str]:
 		"""公開用: 現在公開されているドラ表示牌一覧を返す。"""
@@ -300,61 +261,31 @@ class Game:
 
 	def get_player_wind(self, player_id: int) -> int:
 		"""プレイヤーの座風を返す。親を東として時計回りに割り当てる。"""
-		winds = [EAST, SOUTH, WEST, NORTH]
-		return winds[(player_id - self.dealer_id) % len(winds)]
+		return self._round_state.get_player_wind(player_id)
 
 	def get_seat_winds(self) -> List[int]:
 		"""全プレイヤーの座風一覧を返す。"""
-		return [self.get_player_wind(pid) for pid in range(self.num_players)]
+		return self._round_state.get_seat_winds()
 
 	def _advance_round_wind(self) -> None:
 		"""場風を1つ進める（東→南→西→北）。"""
-		if self.round_wind == EAST:
-			self.round_wind = SOUTH
-		elif self.round_wind == SOUTH:
-			self.round_wind = WEST
-		elif self.round_wind == WEST:
-			self.round_wind = NORTH
+		self._round_state.advance_round_wind()
 
 	def _apply_agari_round_progression(self, winner_id: int) -> None:
 		"""アガリ後の局進行（連荘/親移動/本場）を適用する。"""
-		if winner_id == self.dealer_id:
-			# 親アガリ: 連荘で本場を加算
-			self.honba += 1
-			return
-
-		# 親以外のアガリ: 親移動、本場リセット
-		self.honba = 0
-		old_dealer = self.dealer_id
-		self.dealer_id = (self.dealer_id + 1) % self.num_players
-		self._mark_dealer_experience(self.dealer_id)
-		# 親が一周したら場風を進める
-		if old_dealer == self.num_players - 1 and self.dealer_id == 0:
-			self._advance_round_wind()
+		self._settlement.apply_agari_round_progression(winner_id)
 
 	def _build_points_snapshot(self) -> List[int]:
 		"""現在の全プレイヤー持ち点を返す。"""
-		return [p.points for p in self.players]
+		return self._settlement.build_points_snapshot()
 
 	def _apply_riichi_deposit(self, player_id: int) -> bool:
 		"""リーチ供託を支払い、成功時は True を返す。"""
-		if player_id < 0 or player_id >= self.num_players:
-			return False
-		player = self.players[player_id]
-		if player.points < 1000:
-			return False
-		player.points -= 1000
-		self.kyotaku_riichi += 1
-		return True
+		return self._settlement.apply_riichi_deposit(player_id)
 
 	def _apply_kyotaku_to_winner(self, winner_id: int) -> Optional[Dict[str, int]]:
 		"""供託リーチ棒を和了者へ渡す。"""
-		if self.kyotaku_riichi <= 0:
-			return None
-		amount = self.kyotaku_riichi * 1000
-		self.players[winner_id].points += amount
-		self.kyotaku_riichi = 0
-		return {'from': -1, 'to': winner_id, 'amount': amount}
+		return self._settlement.apply_kyotaku_to_winner(winner_id)
 
 	def _is_player_tenpai(self, player_id: int) -> bool:
 		"""通常の聴牌判定（和了可能な待ち牌が1つ以上あるか）を返す。"""
@@ -451,48 +382,12 @@ class Game:
 		loser_id: Optional[int] = None,
 	) -> List[Dict[str, int]]:
 		"""アガリ時の点数移動を適用し、移動内訳を返す。"""
-		if winner_id < 0 or winner_id >= self.num_players:
-			return []
-
-		cost = (value or {}).get('cost', {}) if value else {}
-		movements: List[Dict[str, int]] = []
-
-		if is_tsumo:
-			main = int(cost.get('main', 0)) + int(cost.get('main_bonus', 0))
-			additional = int(cost.get('additional', 0)) + int(cost.get('additional_bonus', 0))
-			if main <= 0 and additional <= 0:
-				return []
-
-			total_gain = 0
-			is_winner_dealer = (winner_id == self.dealer_id)
-			for pid in range(self.num_players):
-				if pid == winner_id:
-					continue
-				payment = main if (is_winner_dealer or pid == self.dealer_id) else additional
-				if payment <= 0:
-					continue
-				self.players[pid].points -= payment
-				total_gain += payment
-				movements.append({'from': pid, 'to': winner_id, 'amount': payment})
-
-			if total_gain > 0:
-				self.players[winner_id].points += total_gain
-			return movements
-
-		total = int(cost.get('total', cost.get('main', 0)))
-		if total <= 0:
-			return []
-
-		target_loser = loser_id
-		if target_loser is None:
-			target_loser = self.current_discarder_id
-		if target_loser is None or target_loser < 0 or target_loser >= self.num_players or target_loser == winner_id:
-			return []
-
-		self.players[target_loser].points -= total
-		self.players[winner_id].points += total
-		movements.append({'from': target_loser, 'to': winner_id, 'amount': total})
-		return movements
+		return self._settlement.apply_agari_point_transfer(
+			winner_id,
+			value,
+			is_tsumo,
+			loser_id=loser_id,
+		)
 
 	def _build_call_options(self, discarder_id: int, discarded_tile: str) -> List[Dict[str, Any]]:
 		"""捨て牌に対する鳴き候補（プレイヤー別）を作成"""

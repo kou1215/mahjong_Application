@@ -1,0 +1,147 @@
+"""Point transfer and end-game settlement operations for Game."""
+
+from typing import Any, Dict, List, Optional
+
+
+class SettlementManager:
+    """Handles point movements, progression after win, and game finalization."""
+
+    def __init__(self, game: Any):
+        self.game = game
+
+    def get_end_game_config(self) -> Dict[str, bool]:
+        return dict(self.game.end_game_config)
+
+    def mark_dealer_experience(self, dealer_id: int) -> None:
+        if 0 <= dealer_id < self.game.num_players:
+            self.game.dealer_experience[dealer_id] = True
+
+    def should_end_game_after_agari(self, winner_was_dealer: bool) -> bool:
+        cfg = self.game.end_game_config or {}
+
+        if cfg.get("end_on_negative_points", True) and any(p.points < 0 for p in self.game.players):
+            return True
+
+        if cfg.get("ignore_dealer_win_for_end", True) and winner_was_dealer:
+            return False
+
+        if cfg.get("require_all_dealers_experienced", True) and not all(self.game.dealer_experience):
+            return False
+
+        if cfg.get("require_all_non_negative_points", True):
+            if any(p.points < 0 for p in self.game.players):
+                return False
+
+        return True
+
+    def build_points_snapshot(self) -> List[int]:
+        return [p.points for p in self.game.players]
+
+    def build_final_settlement(self) -> Dict[str, Any]:
+        sorted_players = sorted(self.game.players, key=lambda p: (-p.points, p.player_id))
+        ranking: List[Dict[str, int]] = []
+        for rank, p in enumerate(sorted_players, start=1):
+            ranking.append(
+                {
+                    "rank": rank,
+                    "player_id": p.player_id,
+                    "points": p.points,
+                    "delta": p.points - 25000,
+                }
+            )
+
+        return {
+            "final_points": self.build_points_snapshot(),
+            "ranking": ranking,
+            "kyotaku_riichi": self.game.kyotaku_riichi,
+        }
+
+    def finalize_game(self) -> Dict[str, Any]:
+        self.game.is_game_over = True
+        self.game.final_settlement = self.build_final_settlement()
+        return self.game.final_settlement
+
+    def apply_agari_round_progression(self, winner_id: int) -> None:
+        if winner_id == self.game.dealer_id:
+            self.game.honba += 1
+            return
+
+        self.game.honba = 0
+        old_dealer = self.game.dealer_id
+        self.game.dealer_id = (self.game.dealer_id + 1) % self.game.num_players
+        self.mark_dealer_experience(self.game.dealer_id)
+        if old_dealer == self.game.num_players - 1 and self.game.dealer_id == 0:
+            self.game._round_state.advance_round_wind()
+
+    def apply_riichi_deposit(self, player_id: int) -> bool:
+        if player_id < 0 or player_id >= self.game.num_players:
+            return False
+        player = self.game.players[player_id]
+        if player.points < 1000:
+            return False
+        player.points -= 1000
+        self.game.kyotaku_riichi += 1
+        return True
+
+    def apply_kyotaku_to_winner(self, winner_id: int) -> Optional[Dict[str, int]]:
+        if self.game.kyotaku_riichi <= 0:
+            return None
+        amount = self.game.kyotaku_riichi * 1000
+        self.game.players[winner_id].points += amount
+        self.game.kyotaku_riichi = 0
+        return {"from": -1, "to": winner_id, "amount": amount}
+
+    def apply_agari_point_transfer(
+        self,
+        winner_id: int,
+        value: Dict[str, Any],
+        is_tsumo: bool,
+        loser_id: Optional[int] = None,
+    ) -> List[Dict[str, int]]:
+        if winner_id < 0 or winner_id >= self.game.num_players:
+            return []
+
+        cost = (value or {}).get("cost", {}) if value else {}
+        movements: List[Dict[str, int]] = []
+
+        if is_tsumo:
+            main = int(cost.get("main", 0)) + int(cost.get("main_bonus", 0))
+            additional = int(cost.get("additional", 0)) + int(cost.get("additional_bonus", 0))
+            if main <= 0 and additional <= 0:
+                return []
+
+            total_gain = 0
+            is_winner_dealer = winner_id == self.game.dealer_id
+            for pid in range(self.game.num_players):
+                if pid == winner_id:
+                    continue
+                payment = main if (is_winner_dealer or pid == self.game.dealer_id) else additional
+                if payment <= 0:
+                    continue
+                self.game.players[pid].points -= payment
+                total_gain += payment
+                movements.append({"from": pid, "to": winner_id, "amount": payment})
+
+            if total_gain > 0:
+                self.game.players[winner_id].points += total_gain
+            return movements
+
+        total = int(cost.get("total", cost.get("main", 0)))
+        if total <= 0:
+            return []
+
+        target_loser = loser_id
+        if target_loser is None:
+            target_loser = self.game.current_discarder_id
+        if (
+            target_loser is None
+            or target_loser < 0
+            or target_loser >= self.game.num_players
+            or target_loser == winner_id
+        ):
+            return []
+
+        self.game.players[target_loser].points -= total
+        self.game.players[winner_id].points += total
+        movements.append({"from": target_loser, "to": winner_id, "amount": total})
+        return movements
