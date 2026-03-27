@@ -18,6 +18,9 @@
   let playerPoints = Array.isArray(bootstrap.points) ? bootstrap.points : [25000, 25000, 25000, 25000];
   let kyotakuRiichi = Number.isInteger(bootstrap.kyotaku_riichi) ? bootstrap.kyotaku_riichi : 0;
   let honbaCount = Number.isInteger(bootstrap.honba) ? bootstrap.honba : 0;
+  let currentDoraIndicators = (Array.isArray(bootstrap.dora_indicators) && bootstrap.dora_indicators.length > 0)
+    ? bootstrap.dora_indicators.slice()
+    : (bootstrap.dora_indicator ? [bootstrap.dora_indicator] : []);
 
   window.player0_draw = null;
   window.shantenValues = Array.isArray(bootstrap.shanten_list) ? bootstrap.shanten_list : [null, null, null, null];
@@ -138,6 +141,18 @@
       img.onerror = function () { handleImageError(this, tile); };
       wrap.appendChild(img);
     });
+  }
+
+  function getDoraIndicatorsForRender(data) {
+    if (data && Array.isArray(data.dora_indicators) && data.dora_indicators.length > 0) {
+      currentDoraIndicators = data.dora_indicators.slice();
+      return currentDoraIndicators;
+    }
+    if (data && typeof data.dora_indicator === 'string' && data.dora_indicator) {
+      currentDoraIndicators = [data.dora_indicator];
+      return currentDoraIndicators;
+    }
+    return currentDoraIndicators.slice();
   }
 
   function updateHands(hands, shantenList) {
@@ -427,7 +442,7 @@
     syncDiscardsFromServer(data);
     displayAllMelds(data.melds || [[], [], [], []]);
     renderAgariTiles((data.agari_tiles && data.agari_tiles[0]) ? data.agari_tiles[0] : []);
-    renderDoraIndicators(data.dora_indicators || (data.dora_indicator ? [data.dora_indicator] : []));
+    renderDoraIndicators(getDoraIndicatorsForRender(data));
     refreshTurnInfo();
     renderActionArea(data.available_calls, data.discarded_tile);
 
@@ -646,7 +661,7 @@
     updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
     displayAllMelds(Array.isArray(bootstrap.melds) ? bootstrap.melds : [[], [], [], []]);
     renderAgariTiles((bootstrap.agari_tiles && bootstrap.agari_tiles[0]) ? bootstrap.agari_tiles[0] : []);
-    renderDoraIndicators(bootstrap.dora_indicators || (bootstrap.dora_indicator ? [bootstrap.dora_indicator] : []));
+    renderDoraIndicators(getDoraIndicatorsForRender(bootstrap));
     renderActionArea(bootstrap.pending_calls || [], bootstrap.last_discarded || null);
 
     for (let p = 0; p < discards.length; ++p) {

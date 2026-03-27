@@ -193,6 +193,8 @@
     const initialPoints = JSON.parse('{{ points | tojson | safe if points is defined else "[25000, 25000, 25000, 25000]" }}');
     const initialKyotakuRiichi = parseInt('{{ kyotaku_riichi if kyotaku_riichi is defined else 0 }}');
     const initialHonba = parseInt('{{ honba if honba is defined else 0 }}');
+    const initialDoraIndicators = JSON.parse('{{ dora_indicators | tojson | safe if dora_indicators is defined else "[]" }}');
+    const initialDoraIndicator = JSON.parse('{{ dora_indicator | tojson | safe if dora_indicator is defined else "null" }}');
   
   // 数値と文字列も引用符で囲むことでJSの文法エラーを防ぐ
     let currentTurn = parseInt('{{ current_turn if current_turn is defined else 0 }}');
@@ -216,6 +218,9 @@
     let playerPoints = initialPoints;
     let kyotakuRiichi = Number.isNaN(initialKyotakuRiichi) ? 0 : initialKyotakuRiichi;
     let honbaCount = Number.isNaN(initialHonba) ? 0 : initialHonba;
+    let currentDoraIndicators = (Array.isArray(initialDoraIndicators) && initialDoraIndicators.length > 0)
+      ? [...initialDoraIndicators]
+      : (initialDoraIndicator ? [initialDoraIndicator] : []);
 
     function setPointsFromData(data) {
       if (!data || !Array.isArray(data.points)) return;
@@ -320,6 +325,18 @@
         img.onerror = function() { handleImageError(this, tile); };
         wrap.appendChild(img);
       });
+    }
+
+    function getDoraIndicatorsForRender(data) {
+      if (data && Array.isArray(data.dora_indicators) && data.dora_indicators.length > 0) {
+        currentDoraIndicators = [...data.dora_indicators];
+        return currentDoraIndicators;
+      }
+      if (data && typeof data.dora_indicator === 'string' && data.dora_indicator) {
+        currentDoraIndicators = [data.dora_indicator];
+        return currentDoraIndicators;
+      }
+      return [...currentDoraIndicators];
     }
 
 function canShowTsumoAction() {
@@ -435,7 +452,7 @@ function canShowTsumoAction() {
       syncDiscardsFromServer(data);
       displayAllMelds(data.melds || [[], [], [], []]);
       renderAgariTiles((data.agari_tiles && data.agari_tiles[0]) ? data.agari_tiles[0] : []);
-      renderDoraIndicators(data.dora_indicators || (data.dora_indicator ? [data.dora_indicator] : []));
+      renderDoraIndicators(getDoraIndicatorsForRender(data));
       refreshTurnInfo();
       renderActionArea(data.available_calls, data.discarded_tile);
       
@@ -508,11 +525,11 @@ function canShowTsumoAction() {
       syncDiscardsFromServer(data);
       displayAllMelds(data.melds || [[], [], [], []]);
       renderAgariTiles((data.agari_tiles && data.agari_tiles[0]) ? data.agari_tiles[0] : []);
-      renderDoraIndicators(data.dora_indicators || (data.dora_indicator ? [data.dora_indicator] : []));
+      renderDoraIndicators(getDoraIndicatorsForRender(data));
       refreshTurnInfo();
       renderActionArea(data.available_calls, data.discarded_tile);
 
-      renderDoraIndicators(data.dora_indicators || (data.dora_indicator ? [data.dora_indicator] : []));
+      renderDoraIndicators(getDoraIndicatorsForRender(data));
 
       if (typeof data.remaining_draws !== 'undefined') {
         const drawsElem = document.getElementById('remaining-draws-count');
@@ -565,7 +582,7 @@ function canShowTsumoAction() {
       renderActionArea(data.available_calls, data.discarded_tile);
       updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
 
-      renderDoraIndicators(data.dora_indicators || (data.dora_indicator ? [data.dora_indicator] : []));
+      renderDoraIndicators(getDoraIndicatorsForRender(data));
 
       if (typeof data.remaining_draws !== 'undefined') {
         const drawsElem = document.getElementById('remaining-draws-count');
@@ -614,7 +631,7 @@ function canShowTsumoAction() {
       renderActionArea(data.available_calls, data.discarded_tile);
       updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
 
-      renderDoraIndicators(data.dora_indicators || (data.dora_indicator ? [data.dora_indicator] : []));
+      renderDoraIndicators(getDoraIndicatorsForRender(data));
 
       if (typeof data.remaining_draws !== 'undefined') {
         const drawsElem = document.getElementById('remaining-draws-count');
@@ -882,7 +899,7 @@ function canShowTsumoAction() {
       syncDiscardsFromServer(data);
       displayAllMelds(data.melds || [[], [], [], []]);
       renderAgariTiles((data.agari_tiles && data.agari_tiles[0]) ? data.agari_tiles[0] : []);
-      renderDoraIndicators(data.dora_indicators || (data.dora_indicator ? [data.dora_indicator] : []));
+      renderDoraIndicators(getDoraIndicatorsForRender(data));
 
       renderActionArea(data.available_calls, data.discarded_tile);
 
@@ -1051,6 +1068,5 @@ function updateHands(hands, shantenList) {
       renderDiscards(p);
     }
   </script>
-  <script src="{{ url_for('static', filename='js/game-ui.js') }}"></script>
 </body>
 </html>

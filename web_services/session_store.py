@@ -15,6 +15,15 @@ def get_game_from_session() -> Game:
         save_game_to_session(game)
         return game
 
+    # Backward compatibility for old session schema.
+    # If core dora/dead-wall keys are missing, rebuild a fresh hand to avoid broken UI state.
+    required_keys = {"dead_wall", "dora_indicator", "kan_count", "round_wind"}
+    if not required_keys.issubset(set(game_data.keys())):
+        game = Game(num_players=4, human_player_id=0)
+        game.start_game()
+        save_game_to_session(game)
+        return game
+
     game = Game(num_players=4, human_player_id=0)
     game.current_turn = game_data.get("current_turn", 0)
     game.is_game_over = game_data.get("is_game_over", False)
@@ -50,6 +59,10 @@ def get_game_from_session() -> Game:
         game.dealer_experience[game.dealer_id] = True
     game.end_game_config = game_data.get("end_game_config", game._get_end_game_config())
     game.final_settlement = game_data.get("final_settlement")
+
+    # Fallback: if dead wall exists but dora_indicator is missing, recover from the standard index.
+    if game.dora_indicator is None and len(game.dead_wall) >= 5:
+        game.dora_indicator = game.dead_wall[4]
 
     return game
 

@@ -13,7 +13,8 @@ class RoundStateManager:
 
     def get_revealed_dora_indicators(self) -> List[str]:
         if not self.game.dead_wall:
-            return []
+            # Compatibility path: older/incomplete session data may only have dora_indicator.
+            return [self.game.dora_indicator] if self.game.dora_indicator else []
 
         indicators: List[str] = []
         max_revealed = 1 + max(self.game.kan_count, 0)
