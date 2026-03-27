@@ -100,6 +100,10 @@ def build_state_response(game: Game, result: dict | None = None) -> dict:
         response_data["new_hand_started"] = result["new_hand_started"]
     if "point_movements" in result:
         response_data["point_movements"] = result["point_movements"]
+    if "winners" in result:
+        response_data["winners"] = result["winners"]
+    if "round_result" in result:
+        response_data["round_result"] = result["round_result"]
     if "points_before" in result:
         response_data["points_before"] = result["points_before"]
     if "points_after" in result:

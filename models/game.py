@@ -278,6 +278,63 @@ class Game:
 		"""アガリ後の局進行（連荘/親移動/本場）を適用する。"""
 		self._settlement.apply_agari_round_progression(winner_id)
 
+	def _apply_agari_round_progression_for_winners(self, winner_ids: List[int]) -> None:
+		"""複数和了時の局進行を適用する。親和了者がいれば連荘。"""
+		if any(winner_id == self.dealer_id for winner_id in winner_ids):
+			self.honba += 1
+			return
+
+		self.honba = 0
+		old_dealer = self.dealer_id
+		self.dealer_id = (self.dealer_id + 1) % self.num_players
+		self._mark_dealer_experience(self.dealer_id)
+		if old_dealer == self.num_players - 1 and self.dealer_id == 0:
+			self._advance_round_wind()
+
+	def _ordered_players_from_discarder(self) -> List[int]:
+		"""放銃者の次家から反時計回り順でプレイヤーIDを返す。"""
+		if self.current_discarder_id is None:
+			return list(range(self.num_players))
+		return [
+			(self.current_discarder_id + offset) % self.num_players
+			for offset in range(1, self.num_players)
+		]
+
+	def _order_winners_from_discarder(self, winner_ids: List[int]) -> List[int]:
+		"""和了者を放銃者基準の反時計回り順で整列する。"""
+		order = self._ordered_players_from_discarder()
+		winner_set = set(winner_ids)
+		return [pid for pid in order if pid in winner_set]
+
+	def _can_ron_with_value(self, player_id: int, discarded_tile: str) -> Dict[str, Any]:
+		"""ロン可否を役有りまで含めて判定し、成立時の打点情報も返す。"""
+		if player_id < 0 or player_id >= len(self.players):
+			return {'can_ron': False, 'value': None}
+		if self.is_furiten(player_id):
+			return {'can_ron': False, 'value': None}
+
+		player = self.players[player_id]
+		player_melds = [m['tiles'] if isinstance(m, dict) else m for m in player.melds]
+		shape_ok = self._call_checker.can_ron(
+			player.hand.to_list(),
+			discarded_tile,
+			self._agari_checker,
+			melds=player_melds,
+		)
+		if not shape_ok:
+			return {'can_ron': False, 'value': None}
+
+		value = self.estimate_agari_value(
+			player_id,
+			discarded_tile,
+			is_tsumo=False,
+			is_riichi=getattr(player, 'is_riichi', False),
+			is_ippatsu=self.ippatsu_eligible[player_id],
+		)
+		if not value or not bool(value.get('valid')):
+			return {'can_ron': False, 'value': value}
+		return {'can_ron': True, 'value': value}
+
 	def _build_points_snapshot(self) -> List[int]:
 		"""現在の全プレイヤー持ち点を返す。"""
 		return self._settlement.build_points_snapshot()
@@ -400,17 +457,11 @@ class Game:
 		for i in range(1, self.num_players):
 			pid = (discarder_id + i) % self.num_players
 			player = self.players[pid]
-			player_melds = [m["tiles"] if isinstance(m, dict) else m for m in self.players[pid].melds]
-			is_furiten = self.is_furiten(pid)
+			ron_info = self._can_ron_with_value(pid, discarded_tile)
 			calls = {
 				'can_pong': self._call_checker.can_pong(player.hand.to_list(), discarded_tile),
 				'can_kan': self._call_checker.can_kan(player.hand.to_list(), discarded_tile),
-				'can_ron': (not is_furiten) and self._call_checker.can_ron(
-					player.hand.to_list(),
-					discarded_tile,
-					self._agari_checker,
-					melds=player_melds,
-				),
+				'can_ron': bool(ron_info.get('can_ron')),
 				'can_chow': False,
 			}
 
@@ -447,14 +498,14 @@ class Game:
 		if any(not self.players[pid].is_ai for pid in eligible_ids):
 			return None
 
-		ron_entry = next((entry for entry in self.pending_calls if entry['calls'].get('can_ron')), None)
-		if ron_entry is None:
+		ron_entries = [entry for entry in self.pending_calls if entry['calls'].get('can_ron')]
+		if not ron_entries:
 			return None
 
 		self.received_calls = {}
 		for entry in self.pending_calls:
 			pid = entry['player_id']
-			if pid == ron_entry['player_id']:
+			if entry['calls'].get('can_ron'):
 				self.received_calls[str(pid)] = {
 					'action': 'ron',
 					'tiles': [self.last_discarded] if self.last_discarded else [],
@@ -745,18 +796,31 @@ class Game:
 		if getattr(self.players[player_id], 'is_riichi', False) and action not in ['ron', 'pass']:
 			return {'ok': False, 'error': 'Riichi player can only choose ron or pass'}
 
+		calls = entry.get('calls', {})
+		valid_actions = {'pass'}
+		if calls.get('can_ron'):
+			valid_actions.add('ron')
+		if calls.get('can_pong'):
+			valid_actions.add('pong')
+		if calls.get('can_kan'):
+			valid_actions.add('kan')
+		if calls.get('can_chow'):
+			valid_actions.add('chow')
+
+		if action not in valid_actions:
+			return {'ok': False, 'error': f'Invalid action for player {player_id}: {action}'}
+
+		if action == 'chow':
+			chow_combos = entry.get('chow_combos', [])
+			if chow_combos and tiles and list(tiles) not in chow_combos:
+				return {'ok': False, 'error': 'Invalid chow tiles'}
+
 		# 返答を記録 (JSON互換のためplayer_idは文字列キーにする)
 		self.received_calls[str(player_id)] = {'action': action, 'tiles': tiles}
 
 		# 高優先度押下時の即時解決
 		pending_by_id = {str(item['player_id']): item for item in self.pending_calls}
 		unresolved_ids = [pid for pid in pending_by_id.keys() if pid not in self.received_calls]
-
-		if action == 'ron':
-			# ロンは最優先。未回答はすべてパス扱いで即解決。
-			for pid in unresolved_ids:
-				self.received_calls[pid] = {'action': 'pass', 'tiles': []}
-			return self._execute_highest_priority_call()
 
 		if action in ['pong', 'kan']:
 			# 未回答のロン可能者がいなければ、チー/パスは無視して即解決。
@@ -809,44 +873,110 @@ class Game:
 		response_data = {}
 
 		if ron_calls:
-			winner_id = int(list(ron_calls.keys())[0])
-			winner = self.players[winner_id]
-			is_winner_riichi = bool(getattr(winner, 'is_riichi', False))
+			print("[DEBUG] _execute_highest_priority_call: RON called")
+			requested_winner_ids = [int(pid) for pid in ron_calls.keys()]
+			winner_ids = self._order_winners_from_discarder(requested_winner_ids)
+			if not winner_ids:
+				winner_ids = requested_winner_ids
+
 			points_before = self._build_points_snapshot()
-			value = self.estimate_agari_value(
-				winner_id,
-				self.last_discarded,
-				is_tsumo=False,
-				is_riichi=is_winner_riichi,
-				is_ippatsu=self.ippatsu_eligible[winner_id],
-			)
-			point_movements = self._apply_agari_point_transfer(
-				winner_id,
-				value,
-				is_tsumo=False,
-				loser_id=self.current_discarder_id,
-			)
-			kyotaku_movement = self._apply_kyotaku_to_winner(winner_id)
-			if kyotaku_movement is not None:
-				point_movements.append(kyotaku_movement)
-			winner_was_dealer = (winner_id == self.dealer_id)
-			self._apply_agari_round_progression(winner_id)
-			response_data = {
-				'ok': True, 'action': 'ron', 'agari': True,
-				'type': 'ron', 'player_id': winner_id, 'win_tile': self.last_discarded, 'value': value,
-				'point_movements': point_movements,
-				'points_before': points_before,
-				'points_after': self._build_points_snapshot(),
-				'kyotaku_riichi': self.kyotaku_riichi,
-			}
-			if is_winner_riichi and len(self.dead_wall) >= 6:
-				response_data['ura_dora_indicator'] = self.dead_wall[5]
-			if self._should_end_game_after_agari(winner_id, winner_was_dealer):
-				response_data['is_game_over'] = True
-				response_data['final_settlement'] = self._finalize_game()
+			winners: List[Dict[str, Any]] = []
+			total_point_movements: List[Dict[str, int]] = []
+
+			for winner_id in winner_ids:
+				winner = self.players[winner_id]
+				is_winner_riichi = bool(getattr(winner, 'is_riichi', False))
+				value = self.estimate_agari_value(
+					winner_id,
+					self.last_discarded,
+					is_tsumo=False,
+					is_riichi=is_winner_riichi,
+					is_ippatsu=self.ippatsu_eligible[winner_id],
+				)
+				if not value or not bool(value.get('valid')):
+					continue
+
+				point_movements = self._apply_agari_point_transfer(
+					winner_id,
+					value,
+					is_tsumo=False,
+					loser_id=self.current_discarder_id,
+				)
+				total_point_movements.extend(point_movements)
+
+				winner_result: Dict[str, Any] = {
+					'player_id': winner_id,
+					'win_tile': self.last_discarded,
+					'value': value,
+					'point_movements': point_movements,
+					'is_riichi': is_winner_riichi,
+					'is_ippatsu': bool(self.ippatsu_eligible[winner_id] and is_winner_riichi),
+				}
+				if is_winner_riichi and len(self.dead_wall) >= 6:
+					winner_result['ura_dora_indicator'] = self.dead_wall[5]
+				winners.append(winner_result)
+
+			if not winners:
+				drawn = self._advance_turn_after_no_call()
+				auto_result = self._auto_discard_after_riichi_if_needed(drawn)
+				response_data = {
+					'ok': True, 'action': 'pass',
+					'awaiting_call': auto_result.get('awaiting_call', False),
+					'available_calls': auto_result.get('available_calls', []),
+					'discarded_tile': auto_result.get('discarded_tile'),
+					'discarder_id': auto_result.get('discarder_id'),
+					'next_draw': auto_result.get('next_draw', drawn),
+					'auto_log': auto_result.get('auto_log', []),
+					'current_turn': self.current_turn,
+					'is_game_over': self.is_game_over,
+					'wall_count': len(self.wall),
+					'remaining_draws': max(len(self.wall), 0),
+				}
 			else:
-				self.start_game()
-				response_data['new_hand_started'] = True
+				kyotaku_receiver = winners[0]['player_id']
+				kyotaku_movement = self._apply_kyotaku_to_winner(kyotaku_receiver)
+				if kyotaku_movement is not None:
+					total_point_movements.append(kyotaku_movement)
+					winners[0]['point_movements'] = winners[0]['point_movements'] + [kyotaku_movement]
+
+				winner_ids = [winner['player_id'] for winner in winners]
+				winner_was_dealer = any(winner_id == self.dealer_id for winner_id in winner_ids)
+				dealer_before = self.dealer_id
+				honba_before = self.honba
+				self._apply_agari_round_progression_for_winners(winner_ids)
+
+				representative = winners[0]
+				response_data = {
+					'ok': True,
+					'action': 'ron',
+					'agari': True,
+					'type': 'ron',
+					'player_id': representative['player_id'],
+					'win_tile': representative['win_tile'],
+					'value': representative['value'],
+					'point_movements': representative['point_movements'],
+					'ura_dora_indicator': representative.get('ura_dora_indicator'),
+					'winners': winners,
+					'round_result': {
+						'discarder_id': self.current_discarder_id,
+						'kyotaku_receiver': kyotaku_receiver,
+						'total_point_movements': total_point_movements,
+						'dealer_before': dealer_before,
+						'dealer_after': self.dealer_id,
+						'honba_before': honba_before,
+						'honba_after': self.honba,
+					},
+					'points_before': points_before,
+					'points_after': self._build_points_snapshot(),
+					'kyotaku_riichi': self.kyotaku_riichi,
+				}
+
+				if self._should_end_game_after_agari(representative['player_id'], winner_was_dealer):
+					response_data['is_game_over'] = True
+					response_data['final_settlement'] = self._finalize_game()
+				else:
+					self.start_game()
+					response_data['new_hand_started'] = True
 		elif pon_kan_calls:
 			self.ippatsu_eligible = [False] * self.num_players
 			pid = int(list(pon_kan_calls.keys())[0])
@@ -1128,14 +1258,13 @@ class Game:
 		
 		player = self.players[player_id]
 		hand_tiles = player.hand.to_list()
-		player_melds = player.melds
-		is_furiten = self.is_furiten(player_id)
+		ron_info = self._can_ron_with_value(player_id, discarded_tile)
 		
 		# チーが可能な場合は番のプレイヤーチェック（捨てたプレイヤーの ディーラー番の次 までが可能）
 		can_chow = False
 		
 		# ロン判定
-		can_ron = (not is_furiten) and self._call_checker.can_ron(hand_tiles, discarded_tile, self._agari_checker, melds=player_melds)
+		can_ron = bool(ron_info.get('can_ron'))
 
 		if getattr(player, 'is_riichi', False):
 			return {
@@ -1295,36 +1424,15 @@ class Game:
 				'value': Dict (ロンが可能な場合),
 			}
 		"""
-		if player_id < 0 or player_id >= len(self.players):
-			return {'can_ron': False, 'value': None}
-		if self.is_furiten(player_id):
-			return {'can_ron': False, 'value': None}
-		
-		can_ron = self._call_checker.can_ron(
-			self.players[player_id].hand.to_list(),
-			discarded_tile,
-			self._agari_checker,
-			melds=self.players[player_id].melds,
-		)
-		
-		if not can_ron:
-			return {'can_ron': False, 'value': None}
-		
-		# ロンの場合は is_tsumo=False
-		player = self.players[player_id]
-		value = self.estimate_agari_value(
-			player_id,
-			discarded_tile,
-			is_tsumo=False,
-			is_riichi=getattr(player, 'is_riichi', False),
-			is_ippatsu=self.ippatsu_eligible[player_id],
-		)
-		
+		ron_info = self._can_ron_with_value(player_id, discarded_tile)
+		if not ron_info['can_ron']:
+			return {'can_ron': False, 'value': ron_info.get('value')}
+
 		return {
 			'can_ron': True,
 			'player_id': player_id,
 			'discarded_tile': discarded_tile,
-			'value': value,
+			'value': ron_info['value'],
 		}
 
 	def is_furiten(self, player_id: int) -> bool:
