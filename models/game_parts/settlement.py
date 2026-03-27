@@ -122,14 +122,18 @@ class SettlementManager:
         for pid in tenpai_set:
             self.game.players[pid].points += gain_per_tenpai
 
+        tenpai_order = sorted(tenpai_set)
+        num_tenpai = len(tenpai_order)
+
         for from_pid in noten_players:
-            remaining = payment_per_noten
-            for to_pid in sorted(tenpai_set):
-                if remaining <= 0:
-                    break
-                share = min(gain_per_tenpai, remaining)
+            # Evenly split this noten player's payment across all tenpai players.
+            base_share = payment_per_noten // num_tenpai
+            remainder = payment_per_noten % num_tenpai
+            for idx, to_pid in enumerate(tenpai_order):
+                share = base_share + (1 if idx < remainder else 0)
+                if share <= 0:
+                    continue
                 movements.append({"from": from_pid, "to": to_pid, "amount": share})
-                remaining -= share
 
         return movements
 
