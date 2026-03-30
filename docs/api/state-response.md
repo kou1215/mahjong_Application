@@ -37,7 +37,9 @@
 | `can_riichi` | boolean | Player0がリーチ可能か |
 | `is_riichi` | boolean[] | 各プレイヤーのリーチ状態 |
 | `ippatsu_eligible` | boolean[] | 一発有効状態 |
-| `furiten_list` | boolean[] | フリテン状態 |
+| `furiten_list` | boolean[] | 総合フリテン状態（簡易/同巡内/見逃しのOR） |
+| `same_turn_furiten` | boolean[] | 同巡内フリテン状態 |
+| `missed_ron_furiten` | boolean[] | 見逃しフリテン状態 |
 | `available_ankan_tiles` | string[] | Player0の暗槓候補 |
 | `can_tsumo_agari` | boolean | Player0がツモ和了可能か |
 
