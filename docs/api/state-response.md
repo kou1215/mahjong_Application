@@ -1,7 +1,7 @@
 # State Response Contract
 
-最終更新: 2026-03-27
-対象: `/discard`, `/apply_call`, `/check_agari`, `/apply_ankan`, `/debug_tenpai`
+最終更新: 2026-03-31
+対象: `/discard`, `/apply_call`, `/check_agari`, `/apply_ankan`, `/debug_tenpai`, `Socket.IO game:state`
 
 このドキュメントは `build_state_response()` が返すJSONキーを定義します。
 
@@ -42,6 +42,58 @@
 | `missed_ron_furiten` | boolean[] | 見逃しフリテン状態 |
 | `available_ankan_tiles` | string[] | Player0の暗槓候補 |
 | `can_tsumo_agari` | boolean | Player0がツモ和了可能か |
+| `room_id` | string | 参加中の卓ID（Socket利用時） |
+| `status` | string | 卓状態（`waiting` / `playing` / `closed`） |
+| `version` | number | 卓状態のバージョン（競合検知用） |
+| `viewer_seat_id` | number | このレスポンスを受け取るプレイヤー席 |
+| `host_user_id` | string | 卓のhostユーザーID |
+
+## Socket.IO イベント（Step1）
+
+### Client -> Server
+
+- `auth:issue`
+- `room:create`
+- `room:join`
+- `room:leave`
+- `room:start_game`
+- `game:request_state`
+- `game:action`（`discard` / `call` / `ankan` / `tsumo`）
+
+### Server -> Client
+
+- `game:state`
+- `room:game_started`
+
+`game:action` 送信例:
+
+```json
+{
+  "token": "signed-token",
+  "room_id": "AB12CD",
+  "expected_version": 3,
+  "action": {
+    "type": "discard",
+    "discard_index": 5,
+    "declare_riichi": false
+  }
+}
+```
+
+`call` の送信例:
+
+```json
+{
+  "token": "signed-token",
+  "room_id": "AB12CD",
+  "expected_version": 7,
+  "action": {
+    "type": "call",
+    "call_action": "pass",
+    "tiles": []
+  }
+}
+```
 
 ## 条件付きキー
 
@@ -83,3 +135,11 @@ Web APIエラーは次の形式に統一されます。
 - `CALL_FAILED`
 - `MISSING_WIN_TILE`
 - `ANKAN_FAILED`
+- `ROOM_NOT_FOUND`
+- `ROOM_FULL`
+- `ROOM_NOT_READY`
+- `HOST_ONLY_ACTION`
+- `UNAUTHORIZED_ACTION`
+- `VERSION_CONFLICT`
+- `RECONNECT_DENIED`
+- `SOCKET_REQUIRED`（room_id付きHTTP操作。Room対局中はSocket経由のみ許可）

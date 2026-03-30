@@ -22,6 +22,29 @@
     ? bootstrap.dora_indicators.slice()
     : (bootstrap.dora_indicator ? [bootstrap.dora_indicator] : []);
   let gameOverAlertShown = false;
+  let viewerSeatId = Number.isInteger(bootstrap.viewer_seat_id) ? bootstrap.viewer_seat_id : 0;
+  let roomVersion = Number.isInteger(bootstrap.version) ? bootstrap.version : 0;
+  let activeRoomId = typeof bootstrap.room_id === 'string' ? bootstrap.room_id : '';
+  let hostUserId = typeof bootstrap.host_user_id === 'string' ? bootstrap.host_user_id : '';
+  let roomStatus = typeof bootstrap.status === 'string' ? bootstrap.status : 'idle';
+  let socket = null;
+  let socketReady = false;
+  let currentUserId = '';
+  let authToken = localStorage.getItem('mahjong_auth_token') || '';
+
+  function normalizeSeat(seat) {
+    const value = Number(seat);
+    if (!Number.isInteger(value)) return 0;
+    return ((value % 4) + 4) % 4;
+  }
+
+  function actualToVisualSeat(actualSeat) {
+    return (normalizeSeat(actualSeat) - normalizeSeat(viewerSeatId) + 4) % 4;
+  }
+
+  function visualToActualSeat(visualSeat) {
+    return (normalizeSeat(visualSeat) + normalizeSeat(viewerSeatId)) % 4;
+  }
 
   window.player0_draw = null;
   window.shantenValues = Array.isArray(bootstrap.shanten_list) ? bootstrap.shanten_list : [null, null, null, null];
@@ -61,6 +84,14 @@
     });
   }
 
+  function ensureSocketForRoomAction() {
+    if (activeRoomId && !socketReady) {
+      alert('ルーム対局中はSocket接続が必須です。接続回復後に再試行してください。');
+      return false;
+    }
+    return true;
+  }
+
   function setPointsFromData(data) {
     if (data && Array.isArray(data.points)) {
       playerPoints = data.points;
@@ -81,36 +112,38 @@
   }
 
   function updatePlayerStatusBadges(isRiichiList, ippatsuList, furitenList) {
-    for (let p = 0; p < 4; p++) {
-      const labelElem = (p === 0)
+    for (let actualSeat = 0; actualSeat < 4; actualSeat++) {
+      const visualSeat = actualToVisualSeat(actualSeat);
+      const labelElem = (visualSeat === 0)
         ? document.querySelector('.my-label')
-        : document.querySelector('#opponent-' + p + ' .opponent-label');
+        : document.querySelector('#opponent-' + visualSeat + ' .opponent-label');
       if (!labelElem) continue;
 
-      const windLabel = (seatWindLabels && seatWindLabels[p]) ? seatWindLabels[p] : '';
-      const points = (playerPoints && typeof playerPoints[p] !== 'undefined') ? playerPoints[p] : 0;
-      const baseText = (p === 0)
-        ? ('あなた (Player 0) [' + windLabel + '] ' + points + '点')
-        : ('Player ' + p + ' [' + windLabel + '] ' + points + '点');
+      const windLabel = (seatWindLabels && seatWindLabels[actualSeat]) ? seatWindLabels[actualSeat] : '';
+      const points = (playerPoints && typeof playerPoints[actualSeat] !== 'undefined') ? playerPoints[actualSeat] : 0;
+      const baseText = (actualSeat === viewerSeatId)
+        ? ('あなた (Player ' + viewerSeatId + ') [' + windLabel + '] ' + points + '点')
+        : ('Player ' + actualSeat + ' [' + windLabel + '] ' + points + '点');
       let html = baseText;
-      if (isRiichiList && isRiichiList[p]) {
+      if (isRiichiList && isRiichiList[actualSeat]) {
         html += ' <span class="status-badge riichi-badge">リーチ</span>';
       }
-      if (ippatsuList && ippatsuList[p]) {
+      if (ippatsuList && ippatsuList[actualSeat]) {
         html += ' <span class="status-badge ippatsu-badge">一発有効中</span>';
       }
-      if (furitenList && furitenList[p]) {
+      if (furitenList && furitenList[actualSeat] === true) {
         html += ' <span class="status-badge furiten-badge">フリテン</span>';
       }
       labelElem.innerHTML = html;
     }
   }
 
-  function renderDiscards(player) {
-    const div = document.getElementById('discards-' + player);
+  function renderDiscards(actualSeat) {
+    const visualSeat = actualToVisualSeat(actualSeat);
+    const div = document.getElementById('discards-' + visualSeat);
     if (!div) return;
     div.innerHTML = '';
-    (discards[player] || []).forEach((t) => {
+    (discards[actualSeat] || []).forEach((t) => {
       const img = document.createElement('img');
       img.src = '/static/tiles/' + t + '.png';
       img.alt = t;
@@ -159,13 +192,14 @@
   function updateHands(hands, shantenList) {
     if (!Array.isArray(hands)) return;
 
-    for (let p = 0; p < hands.length; ++p) {
-      const row = document.getElementById('tiles-row-' + p);
+    for (let actualSeat = 0; actualSeat < hands.length; ++actualSeat) {
+      const visualSeat = actualToVisualSeat(actualSeat);
+      const row = document.getElementById('tiles-row-' + visualSeat);
       if (!row) continue;
       row.innerHTML = '';
+      const hand = Array.isArray(hands[actualSeat]) ? hands[actualSeat] : [];
 
-      if (p === 0) {
-        const hand = hands[0];
+      if (visualSeat === 0) {
         const drawTile = window.player0_draw;
 
         if (hand.length === 14 && drawTile) {
@@ -175,7 +209,7 @@
           hand.forEach((t, i) => {
             const img = document.createElement('img');
             img.className = 'tile clickable';
-            img.setAttribute('data-player', 0);
+            img.setAttribute('data-player', String(visualSeat));
             img.setAttribute('data-index', i);
             img.src = '/static/tiles/' + t + '.png';
             img.alt = t;
@@ -193,7 +227,7 @@
           hand.forEach((t, i) => {
             const img = document.createElement('img');
             img.className = 'tile clickable';
-            img.setAttribute('data-player', 0);
+            img.setAttribute('data-player', String(visualSeat));
             img.setAttribute('data-index', i);
             img.src = '/static/tiles/' + t + '.png';
             img.alt = t;
@@ -202,12 +236,11 @@
           });
         }
       } else {
-        const hand = hands[p];
         for (let i = 0; i < hand.length; ++i) {
           const t = hand[i];
           const img = document.createElement('img');
           img.className = 'tile opponent-tile';
-          img.setAttribute('data-player', p);
+          img.setAttribute('data-player', String(visualSeat));
           img.setAttribute('data-index', i);
           img.src = '/static/tiles/' + t + '.png';
           img.alt = t;
@@ -216,15 +249,16 @@
         }
       }
 
-      const shantenSpan = document.getElementById('shanten-' + p);
+      const shantenSpan = document.getElementById('shanten-' + visualSeat);
       if (shantenSpan) {
-        shantenSpan.innerText = (shantenList && shantenList[p] !== undefined) ? shantenList[p] : '?';
+        shantenSpan.innerText = (shantenList && shantenList[actualSeat] !== undefined) ? shantenList[actualSeat] : '?';
       }
     }
   }
 
-  function renderMeldsForPlayer(playerId, melds) {
-    const area = document.getElementById(playerId === 0 ? 'melds-display-area' : ('melds-display-area-' + playerId));
+  function renderMeldsForPlayer(actualSeat, melds) {
+    const visualSeat = actualToVisualSeat(actualSeat);
+    const area = document.getElementById(visualSeat === 0 ? 'melds-display-area' : ('melds-display-area-' + visualSeat));
     if (!area) return;
     area.innerHTML = '';
 
@@ -234,7 +268,7 @@
     title.innerText = '副露:';
     title.style.fontWeight = 'bold';
     title.style.marginBottom = '6px';
-    title.style.fontSize = playerId === 0 ? '1em' : '0.85em';
+    title.style.fontSize = visualSeat === 0 ? '1em' : '0.85em';
     area.appendChild(title);
 
     melds.forEach((meld) => {
@@ -247,7 +281,7 @@
       tilesToRender.forEach((tile) => {
         const img = document.createElement('img');
         img.className = 'tile';
-        if (playerId === 0) {
+        if (visualSeat === 0) {
           img.style.width = '40px';
           img.style.height = '50px';
         } else {
@@ -304,7 +338,7 @@
   }
 
   function canShowTsumoAction() {
-    return currentTurn === 0 && gamePhase === 'discard' && !!lastDrawnTile && window.canTsumoAgari;
+    return currentTurn === viewerSeatId && gamePhase === 'discard' && !!lastDrawnTile && window.canTsumoAgari;
   }
 
   function renderSelfActions() {
@@ -315,7 +349,7 @@
     const canTsumo = canShowTsumoAction();
     const canAnkan = window.availableAnkanTiles && Array.isArray(window.availableAnkanTiles) && window.availableAnkanTiles.length > 0;
 
-    if (currentTurn !== 0 || gamePhase !== 'discard') {
+    if (currentTurn !== viewerSeatId || gamePhase !== 'discard') {
       return;
     }
     if (!canTsumo && !canAnkan) {
@@ -329,7 +363,7 @@
     box.style.borderRadius = '6px';
 
     const label = document.createElement('strong');
-    label.innerText = 'Player 0: ';
+    label.innerText = 'Player ' + viewerSeatId + ': ';
     box.appendChild(label);
 
     if (canTsumo) {
@@ -420,6 +454,10 @@
   }
 
   function applyCommonStateFromData(data) {
+    if (!data || typeof data !== 'object') {
+      return;
+    }
+
     is_riichi = data.is_riichi || is_riichi;
     ippatsu_eligible = data.ippatsu_eligible || ippatsu_eligible;
     furiten_list = data.furiten_list || furiten_list;
@@ -432,20 +470,30 @@
     window.availableAnkanTiles = data.available_ankan_tiles || window.availableAnkanTiles || [];
     window.canTsumoAgari = (typeof data.can_tsumo_agari !== 'undefined') ? data.can_tsumo_agari : window.canTsumoAgari;
 
-    currentTurn = data.current_turn;
-    gamePhase = data.phase;
+    currentTurn = Number.isInteger(data.current_turn) ? data.current_turn : currentTurn;
+    gamePhase = (typeof data.phase === 'string' && data.phase) ? data.phase : gamePhase;
+    viewerSeatId = Number.isInteger(data.viewer_seat_id) ? data.viewer_seat_id : viewerSeatId;
+    roomVersion = Number.isInteger(data.version) ? data.version : roomVersion;
+    activeRoomId = typeof data.room_id === 'string' ? data.room_id : activeRoomId;
+    hostUserId = typeof data.host_user_id === 'string' ? data.host_user_id : hostUserId;
+    roomStatus = typeof data.status === 'string' ? data.status : roomStatus;
     window.player0_draw = data.next_draw;
-    window.shantenValues = data.shanten_list;
+    window.shantenValues = Array.isArray(data.shanten_list) ? data.shanten_list : window.shantenValues;
     lastDrawnTile = data.next_draw;
 
     updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
-    updateHands(data.hands, data.shanten_list);
-    syncDiscardsFromServer(data);
-    displayAllMelds(data.melds || [[], [], [], []]);
-    renderAgariTiles((data.agari_tiles && data.agari_tiles[0]) ? data.agari_tiles[0] : []);
+    if (Array.isArray(data.hands)) {
+      updateHands(data.hands, Array.isArray(data.shanten_list) ? data.shanten_list : window.shantenValues);
+    }
+    if (Array.isArray(data.discards)) {
+      syncDiscardsFromServer(data);
+    }
+    displayAllMelds(Array.isArray(data.melds) ? data.melds : [[], [], [], []]);
+    renderAgariTiles((Array.isArray(data.agari_tiles) && data.agari_tiles[viewerSeatId]) ? data.agari_tiles[viewerSeatId] : []);
     renderDoraIndicators(getDoraIndicatorsForRender(data));
     refreshTurnInfo();
-    renderActionArea(data.available_calls, data.discarded_tile);
+    renderActionArea(Array.isArray(data.available_calls) ? data.available_calls : [], data.discarded_tile || null);
+    updateRoomPanel();
 
     if (typeof data.remaining_draws !== 'undefined') {
       const drawsElem = document.getElementById('remaining-draws-count');
@@ -484,10 +532,30 @@
   }
 
   async function applyAnkan(tile) {
+    if (!ensureSocketForRoomAction()) return;
+
+    if (activeRoomId && socketReady) {
+      const ack = await emitSocketAck('game:action', {
+        token: authToken,
+        room_id: activeRoomId,
+        expected_version: roomVersion,
+        action: {
+          type: 'ankan',
+          tile: tile,
+        },
+      });
+      if (!ack || !ack.ok) {
+        alert('暗槓エラー: ' + ((ack && ack.error) ? ack.error : '暗槓に失敗しました。'));
+        await requestLatestState();
+        return;
+      }
+      return;
+    }
+
     const res = await fetch('/apply_ankan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ player_id: 0, tile: tile })
+      body: JSON.stringify({ player_id: viewerSeatId, tile: tile, room_id: activeRoomId || undefined })
     });
     if (!res.ok) {
       alert('暗槓エラー: ' + await parseErrorMessage(res, '暗槓に失敗しました。'));
@@ -498,9 +566,39 @@
   }
 
   async function discardTile(playerId, idx, declareRiichi) {
+    if (!ensureSocketForRoomAction()) return;
+
+    if (activeRoomId && socketReady) {
+      const ack = await emitSocketAck('game:action', {
+        token: authToken,
+        room_id: activeRoomId,
+        expected_version: roomVersion,
+        action: {
+          type: 'discard',
+          discard_index: idx,
+          declare_riichi: !!declareRiichi,
+        },
+      });
+      if (!ack || !ack.ok) {
+        alert('エラー: ' + ((ack && ack.error) ? ack.error : '打牌処理に失敗しました。'));
+        await requestLatestState();
+        return;
+      }
+      if (riichiMode) {
+        riichiMode = false;
+        const riichiBtn = document.getElementById('riichi-btn');
+        if (riichiBtn) {
+          riichiBtn.style.backgroundColor = '#9c27b0';
+          riichiBtn.innerText = '🔥 リーチ';
+        }
+      }
+      return;
+    }
+
     const formData = new FormData();
     formData.append('player_id', playerId);
     formData.append('discard_index', idx);
+    if (activeRoomId) formData.append('room_id', activeRoomId);
     if (declareRiichi) formData.append('declare_riichi', 'true');
 
     const res = await fetch('/discard', { method: 'POST', body: formData });
@@ -521,25 +619,35 @@
     }
   }
 
-  async function applyDebugTenpai() {
-    const res = await fetch('/debug_tenpai', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' }
-    });
-    if (!res.ok) {
-      alert('デバッグ配牌エラー: ' + await parseErrorMessage(res, 'デバッグ配牌の適用に失敗しました。'));
+  async function applyCall(player_id, action, tiles) {
+    if (!ensureSocketForRoomAction()) return;
+
+    if (activeRoomId && socketReady) {
+      const ack = await emitSocketAck('game:action', {
+        token: authToken,
+        room_id: activeRoomId,
+        expected_version: roomVersion,
+        action: {
+          type: 'call',
+          call_action: action,
+          tiles: Array.isArray(tiles) ? tiles : [],
+        },
+      });
+      if (!ack || !ack.ok) {
+        alert('鳴き実行エラー: ' + ((ack && ack.error) ? ack.error : '鳴き実行に失敗しました。'));
+        await requestLatestState();
+        return;
+      }
+      if (ack.result && (ack.result.agari || ack.result.action === 'ron' || ack.result.action === 'ryukyoku')) {
+        showAgariResult(ack.result);
+      }
       return;
     }
-    const data = await res.json();
-    applyCommonStateFromData(data);
-    alert('デバッグ配牌を適用しました（Player 0 聴牌）。');
-  }
 
-  async function applyCall(player_id, action, tiles) {
     const res = await fetch('/apply_call', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ player_id: player_id, action: action, tiles: tiles })
+      body: JSON.stringify({ player_id: player_id, action: action, tiles: tiles, room_id: activeRoomId || undefined })
     });
     if (!res.ok) {
       alert('鳴き実行エラー: ' + await parseErrorMessage(res, '鳴き実行に失敗しました。'));
@@ -560,15 +668,39 @@
       return;
     }
 
-    const isActuallyRiichi = (is_riichi && is_riichi[0]) ? true : false;
+    if (!ensureSocketForRoomAction()) return;
+
+    const isActuallyRiichi = (is_riichi && is_riichi[viewerSeatId]) ? true : false;
+
+    if (activeRoomId && socketReady) {
+      const ack = await emitSocketAck('game:action', {
+        token: authToken,
+        room_id: activeRoomId,
+        expected_version: roomVersion,
+        action: {
+          type: 'tsumo',
+          win_tile: lastDrawnTile,
+          is_riichi: isActuallyRiichi,
+        },
+      });
+      if (!ack || !ack.ok) {
+        alert('エラー: ' + ((ack && ack.error) ? ack.error : 'アガリ判定に失敗しました。'));
+        await requestLatestState();
+      } else if (ack.result) {
+        showAgariResult(ack.result);
+      }
+      return;
+    }
+
     const res = await fetch('/check_agari', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        player_id: 0,
+        player_id: viewerSeatId,
         win_tile: lastDrawnTile,
         is_tsumo: true,
-        is_riichi: isActuallyRiichi
+        is_riichi: isActuallyRiichi,
+        room_id: activeRoomId || undefined
       })
     });
 
@@ -641,12 +773,14 @@
       }
     }
 
-    const isPlayer0Riichi = (typeof is_riichi !== 'undefined') ? is_riichi[0] : false;
-    const isPlayer0Turn = (currentTurn === 0);
+    const isViewerRiichi = (typeof is_riichi !== 'undefined') ? is_riichi[viewerSeatId] : false;
+    const isViewerTurn = (currentTurn === viewerSeatId);
+    const currentTurnVisual = actualToVisualSeat(currentTurn);
 
     document.querySelectorAll('img[data-player][data-index]').forEach((img) => {
-      const player = parseInt(img.getAttribute('data-player'), 10);
-      const isActive = (gamePhase !== 'call_wait') && (player === currentTurn) && !(isPlayer0Riichi && isPlayer0Turn);
+      const visualPlayer = parseInt(img.getAttribute('data-player'), 10);
+      const actualPlayer = visualToActualSeat(visualPlayer);
+      const isActive = (gamePhase !== 'call_wait') && (visualPlayer === 0) && (currentTurnVisual === 0) && (actualPlayer === currentTurn) && !(isViewerRiichi && isViewerTurn);
       img.classList.toggle('clickable', isActive);
       img.style.opacity = isActive ? '1' : '0.72';
       img.title = isActive ? '打牌できます' : ('現在の手番は Player ' + currentTurn + ' です');
@@ -657,7 +791,8 @@
           alert('鳴き判定中です。ポン/チー/スルーを選択してください。');
           return;
         }
-        const clickedPlayer = parseInt(this.getAttribute('data-player'), 10);
+        const clickedVisualPlayer = parseInt(this.getAttribute('data-player'), 10);
+        const clickedPlayer = visualToActualSeat(clickedVisualPlayer);
         const idx = parseInt(this.getAttribute('data-index'), 10);
         if (clickedPlayer !== currentTurn) {
           alert('現在の手番は Player ' + currentTurn + ' です。');
@@ -666,6 +801,139 @@
         discardTile(clickedPlayer, idx, riichiMode);
       };
     });
+  }
+
+  function emitSocketAck(eventName, payload) {
+    return new Promise((resolve) => {
+      if (!socket || !socketReady) {
+        resolve(null);
+        return;
+      }
+      socket.timeout(6000).emit(eventName, payload, (err, response) => {
+        if (err) {
+          resolve({ ok: false, error: 'Socket timeout' });
+          return;
+        }
+        resolve(response || null);
+      });
+    });
+  }
+
+  function updateRoomPanel() {
+    const roomText = document.getElementById('room-code-value');
+    const seatText = document.getElementById('viewer-seat-value');
+    const statusText = document.getElementById('room-status-value');
+    const versionText = document.getElementById('room-version-value');
+    const startBtn = document.getElementById('room-start-btn');
+    if (roomText) roomText.textContent = activeRoomId || '-';
+    if (seatText) seatText.textContent = String(viewerSeatId);
+    if (statusText) statusText.textContent = roomStatus;
+    if (versionText) versionText.textContent = String(roomVersion);
+    if (startBtn) startBtn.disabled = !(activeRoomId && roomStatus === 'waiting' && currentUserId && hostUserId === currentUserId);
+  }
+
+  async function requestLatestState() {
+    if (!activeRoomId || !socketReady) return;
+    const ack = await emitSocketAck('game:request_state', {
+      token: authToken,
+      room_id: activeRoomId,
+    });
+    if (ack && ack.ok && ack.state) {
+      applyCommonStateFromData(ack.state);
+    }
+  }
+
+  function initSocket() {
+    if (typeof io !== 'function') {
+      return;
+    }
+    socket = io({ auth: authToken ? { token: authToken } : {} });
+    socket.on('connect', () => {
+      socketReady = true;
+      emitSocketAck('auth:issue', {}).then((ack) => {
+        if (!ack || !ack.ok) return;
+        if (ack.token) {
+          authToken = ack.token;
+          localStorage.setItem('mahjong_auth_token', authToken);
+        }
+        if (ack.user_id) {
+          currentUserId = ack.user_id;
+          updateRoomPanel();
+        }
+      });
+      updateRoomPanel();
+    });
+    socket.on('disconnect', () => {
+      socketReady = false;
+      updateRoomPanel();
+    });
+    socket.on('game:state', (state) => {
+      applyCommonStateFromData(state);
+    });
+  }
+
+  async function createRoom() {
+    if (!socketReady) {
+      alert('Socket接続待機中です。');
+      return;
+    }
+    const ack = await emitSocketAck('room:create', { token: authToken });
+    if (!ack || !ack.ok) {
+      alert('卓作成に失敗: ' + ((ack && ack.error) ? ack.error : 'unknown'));
+      return;
+    }
+    if (ack.token) {
+      authToken = ack.token;
+      localStorage.setItem('mahjong_auth_token', authToken);
+    }
+    currentUserId = ack.user_id || currentUserId;
+    activeRoomId = ack.room_id;
+    roomVersion = Number.isInteger(ack.version) ? ack.version : roomVersion;
+    if (ack.state) applyCommonStateFromData(ack.state);
+    updateRoomPanel();
+  }
+
+  async function joinRoom() {
+    if (!socketReady) {
+      alert('Socket接続待機中です。');
+      return;
+    }
+    const input = document.getElementById('room-join-input');
+    const roomCode = input ? String(input.value || '').trim().toUpperCase() : '';
+    if (!roomCode) {
+      alert('room_id を入力してください。');
+      return;
+    }
+    const ack = await emitSocketAck('room:join', { token: authToken, room_id: roomCode });
+    if (!ack || !ack.ok) {
+      alert('卓参加に失敗: ' + ((ack && ack.error) ? ack.error : 'unknown'));
+      return;
+    }
+    if (ack.token) {
+      authToken = ack.token;
+      localStorage.setItem('mahjong_auth_token', authToken);
+    }
+    currentUserId = ack.user_id || currentUserId;
+    activeRoomId = ack.room_id;
+    roomVersion = Number.isInteger(ack.version) ? ack.version : roomVersion;
+    if (ack.state) applyCommonStateFromData(ack.state);
+    updateRoomPanel();
+  }
+
+  async function startRoomGame() {
+    if (!socketReady || !activeRoomId) {
+      alert('卓に参加してください。');
+      return;
+    }
+    const ack = await emitSocketAck('room:start_game', { token: authToken, room_id: activeRoomId });
+    if (!ack || !ack.ok) {
+      alert('開始に失敗: ' + ((ack && ack.error) ? ack.error : 'unknown'));
+      return;
+    }
+    roomStatus = ack.status || roomStatus;
+    roomVersion = Number.isInteger(ack.version) ? ack.version : roomVersion;
+    await requestLatestState();
+    updateRoomPanel();
   }
 
   function disableTileClickHandlers() {
@@ -677,6 +945,15 @@
   }
 
   function init() {
+    initSocket();
+
+    const createBtn = document.getElementById('room-create-btn');
+    const joinBtn = document.getElementById('room-join-btn');
+    const startBtn = document.getElementById('room-start-btn');
+    if (createBtn) createBtn.addEventListener('click', createRoom);
+    if (joinBtn) joinBtn.addEventListener('click', joinRoom);
+    if (startBtn) startBtn.addEventListener('click', startRoomGame);
+
     if (document.querySelectorAll('img[data-player][data-index]').length > 0) {
       setTileClickHandlers();
     }
@@ -684,18 +961,18 @@
     refreshTurnInfo();
     updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
     displayAllMelds(Array.isArray(bootstrap.melds) ? bootstrap.melds : [[], [], [], []]);
-    renderAgariTiles((bootstrap.agari_tiles && bootstrap.agari_tiles[0]) ? bootstrap.agari_tiles[0] : []);
+    renderAgariTiles((bootstrap.agari_tiles && bootstrap.agari_tiles[viewerSeatId]) ? bootstrap.agari_tiles[viewerSeatId] : []);
     renderDoraIndicators(getDoraIndicatorsForRender(bootstrap));
     renderActionArea(bootstrap.pending_calls || [], bootstrap.last_discarded || null);
 
     for (let p = 0; p < discards.length; ++p) {
       renderDiscards(p);
     }
+    updateRoomPanel();
   }
 
   window.handleImageError = handleImageError;
   window.toggleRiichi = toggleRiichi;
-  window.applyDebugTenpai = applyDebugTenpai;
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
