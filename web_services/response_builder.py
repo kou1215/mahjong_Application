@@ -75,6 +75,8 @@ def build_state_response(game: Game, result: dict | None = None) -> dict:
         "is_riichi": [p.is_riichi for p in game.players],
         "ippatsu_eligible": game.ippatsu_eligible,
         "furiten_list": [game.is_furiten(i) for i in range(game.num_players)],
+        "same_turn_furiten": game.same_turn_furiten,
+        "missed_ron_furiten": game.missed_ron_furiten,
         "available_ankan_tiles": game.check_available_ankan(0),
         "can_tsumo_agari": game.check_agari(0),
     }

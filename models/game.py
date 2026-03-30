@@ -60,6 +60,7 @@ class Game:
 			# 補充牌を1枚ツモさせる（山があれば）
 			if self.wall:
 				repl = self.wall.pop()
+				self._clear_same_turn_furiten_on_draw(player_id)
 				player.add_tile(repl)
 		return ok
 
@@ -107,6 +108,8 @@ class Game:
 		self.ippatsu_eligible: List[bool] = [False] * self.num_players
 		self.riichi_locked_hands: List[Optional[List[str]]] = [None] * self.num_players
 		self.riichi_wait_tiles: List[List[str]] = [[] for _ in range(self.num_players)]
+		self.same_turn_furiten: List[bool] = [False] * self.num_players
+		self.missed_ron_furiten: List[bool] = [False] * self.num_players
 		self.last_ryukyoku_result: Optional[Dict[str, Any]] = None
 		if 0 <= self.dealer_id < self.num_players:
 			self.dealer_experience[self.dealer_id] = True
@@ -174,6 +177,8 @@ class Game:
 		self.ippatsu_eligible = [False] * self.num_players
 		self.riichi_locked_hands = [None] * self.num_players
 		self.riichi_wait_tiles = [[] for _ in range(self.num_players)]
+		self.same_turn_furiten = [False] * self.num_players
+		self.missed_ron_furiten = [False] * self.num_players
 		self.last_ryukyoku_result = None
 		self.kan_count = 0
 		self._mark_dealer_experience(self.dealer_id)
@@ -226,6 +231,8 @@ class Game:
 		self.ippatsu_eligible = [False] * self.num_players
 		self.riichi_locked_hands = [None] * self.num_players
 		self.riichi_wait_tiles = [[] for _ in range(self.num_players)]
+		self.same_turn_furiten = [False] * self.num_players
+		self.missed_ron_furiten = [False] * self.num_players
 		self.last_ryukyoku_result = None
 		self.kan_count = 0
 
@@ -337,6 +344,47 @@ class Game:
 	def _apply_kyotaku_to_winner(self, winner_id: int) -> Optional[Dict[str, int]]:
 		"""供託リーチ棒を和了者へ渡す。"""
 		return self._settlement.apply_kyotaku_to_winner(winner_id)
+
+	def _get_wait_tiles_for_furiten(self, player_id: int) -> List[str]:
+		"""フリテン判定用の待ち牌を返す。リーチ時は固定待ちを優先する。"""
+		if player_id < 0 or player_id >= len(self.players):
+			return []
+		if self.riichi_wait_tiles[player_id]:
+			return list(self.riichi_wait_tiles[player_id])
+		return self.get_agari_tiles(player_id)
+
+	def _is_discard_furiten(self, player_id: int) -> bool:
+		"""捨て牌に待ち牌が含まれる簡易フリテンを判定する。"""
+		if player_id < 0 or player_id >= len(self.players):
+			return False
+
+		player = self.players[player_id]
+		if not player.discards:
+			return False
+
+		wait_tiles = self._get_wait_tiles_for_furiten(player_id)
+		if not wait_tiles:
+			return False
+
+		discard_set = set(player.discards)
+		return any(tile in discard_set for tile in wait_tiles)
+
+	def _update_same_turn_furiten_on_discard(self, player_id: int, discarded_tile: str) -> None:
+		"""打牌後、待ち牌を切っていれば同巡フリテンを立てる。"""
+		if player_id < 0 or player_id >= len(self.players):
+			return
+		wait_tiles = set(self._get_wait_tiles_for_furiten(player_id))
+		self.same_turn_furiten[player_id] = discarded_tile in wait_tiles
+
+	def _clear_same_turn_furiten_on_draw(self, player_id: int) -> None:
+		"""次ツモ時に同巡フリテンを解除する。"""
+		if 0 <= player_id < self.num_players:
+			self.same_turn_furiten[player_id] = False
+
+	def _clear_missed_ron_furiten_on_discard(self, player_id: int) -> None:
+		"""自分の次巡打牌時に見逃しフリテンを解除する。"""
+		if 0 <= player_id < self.num_players:
+			self.missed_ron_furiten[player_id] = False
 
 	def _is_player_tenpai(self, player_id: int) -> bool:
 		"""通常の聴牌判定（和了可能な待ち牌が1つ以上あるか）を返す。"""
@@ -545,6 +593,7 @@ class Game:
 			return None
 
 		drawn_tile = self.wall.pop()
+		self._clear_same_turn_furiten_on_draw(self.current_turn)
 		self.players[self.current_turn].add_tile(drawn_tile)
 		return drawn_tile
 
@@ -601,7 +650,9 @@ class Game:
 				discard_idx = max(i for i, t in enumerate(hand_list) if t == drawn_tile)
 			else:
 				discard_idx = len(player.hand) - 1
+			self._clear_missed_ron_furiten_on_discard(pid)
 			discarded_tile = player.discard_tile(discard_idx)
+			self._update_same_turn_furiten_on_discard(pid, discarded_tile)
 			self.ippatsu_eligible[pid] = False
 			self.last_discarded = discarded_tile
 			self.current_discarder_id = pid
@@ -704,6 +755,7 @@ class Game:
 			# リーチ後最初の自摸番を消化したら一発権は消える
 			self.ippatsu_eligible[discarder_id] = False
 
+		self._clear_missed_ron_furiten_on_discard(discarder_id)
 		discarded_tile = current_player.discard_tile(discard_index)
 		if declare_riichi:
 			self.riichi_locked_hands[discarder_id] = current_player.hand.to_list()
@@ -711,6 +763,7 @@ class Game:
 				self.riichi_locked_hands[discarder_id],
 				current_player.melds,
 			)
+		self._update_same_turn_furiten_on_discard(discarder_id, discarded_tile)
 		self.last_discarded = discarded_tile
 		self.current_discarder_id = discarder_id
 		self.passed_callers = []
@@ -792,6 +845,9 @@ class Game:
 
 		if action not in valid_actions:
 			return {'ok': False, 'error': f'Invalid action for player {player_id}: {action}'}
+
+		if action == 'pass' and calls.get('can_ron', False):
+			self.missed_ron_furiten[player_id] = True
 
 		if action == 'chow':
 			chow_combos = entry.get('chow_combos', [])
@@ -1067,6 +1123,8 @@ class Game:
 			'ippatsu_eligible': self.ippatsu_eligible,
 			'riichi_locked_hands': self.riichi_locked_hands,
 			'riichi_wait_tiles': self.riichi_wait_tiles,
+			'same_turn_furiten': self.same_turn_furiten,
+			'missed_ron_furiten': self.missed_ron_furiten,
 			'received_calls': self.received_calls,
 			'available_ankan_tiles': self.check_available_ankan(self.human_player_id) if self.current_turn == self.human_player_id and self.phase == 'discard' else [],
 		}
@@ -1419,20 +1477,14 @@ class Game:
 		}
 
 	def is_furiten(self, player_id: int) -> bool:
-		"""同巡フリテンは含めない簡易フリテン判定（捨て牌に待ち牌がある）。"""
+		"""総合フリテン判定（捨て牌/同巡内/見逃し）。"""
 		if player_id < 0 or player_id >= len(self.players):
 			return False
-
-		player = self.players[player_id]
-		if not player.discards:
-			return False
-
-		wait_tiles = self.get_agari_tiles(player_id)
-		if not wait_tiles:
-			return False
-
-		discard_set = set(player.discards)
-		return any(tile in discard_set for tile in wait_tiles)
+		return bool(
+			self._is_discard_furiten(player_id)
+			or self.same_turn_furiten[player_id]
+			or self.missed_ron_furiten[player_id]
+		)
 
 	def get_agari_tiles(self, player_id: int) -> List[str]:
 		"""指定プレイヤーの待ち牌(アガリ牌)一覧を返す。"""

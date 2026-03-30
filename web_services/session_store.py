@@ -54,6 +54,8 @@ def get_game_from_session() -> Game:
     game.ippatsu_eligible = game_data.get("ippatsu_eligible", [False] * game.num_players)
     game.riichi_locked_hands = game_data.get("riichi_locked_hands", [None] * game.num_players)
     game.riichi_wait_tiles = game_data.get("riichi_wait_tiles", [[] for _ in range(game.num_players)])
+    game.same_turn_furiten = game_data.get("same_turn_furiten", [False] * game.num_players)
+    game.missed_ron_furiten = game_data.get("missed_ron_furiten", [False] * game.num_players)
     game.dealer_experience = game_data.get("dealer_experience", [False] * game.num_players)
     if not any(game.dealer_experience) and 0 <= game.dealer_id < game.num_players:
         game.dealer_experience[game.dealer_id] = True
