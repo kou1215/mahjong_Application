@@ -37,7 +37,7 @@ def build_state_response(game: Game, result: dict | None = None) -> dict:
     is_menzen = getattr(player0, "is_menzen", len(player0.melds) == 0)
     is_tenpai = player0.get_shanten() <= 0
 
-    can_riichi = is_my_turn and is_discard_phase and is_not_riichi and is_menzen and is_tenpai
+    can_riichi = game.can_declare_riichi(0)
     debug_log(
         "[DEBUG Riichi] "
         f"turn:{is_my_turn}, phase:{is_discard_phase}, not_riichi:{is_not_riichi}, "

@@ -6,31 +6,32 @@
   <title>Mahjong Simulator</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
   <style>
-    /* 簡易バーカウンターレイアウトCSS (必要に応じてstyles.cssへ移動してください) */
     #mahjong-stadium {
       display: flex;
       flex-direction: column;
-      min-height: 95vh; /* 🔴 height を min-height に変更 */
+      min-height: 95vh;
       justify-content: space-between;
       padding: 10px;
       background-color: #2c5d3f;
       color: white;
-      overflow-y: auto; /* 🔴 これを追加（縦スクロールを許可） */
+      overflow-y: auto;
     }
     #opponents-row {
       display: flex;
       justify-content: space-around;
       align-items: flex-start;
       margin-bottom: 20px;
+      gap: 10px;
     }
     .opponent-area {
       text-align: center;
       background: rgba(0,0,0,0.2);
       padding: 10px;
       border-radius: 8px;
+      min-width: 22%;
     }
     .opponent-tile {
-      width: 32px; /* 相手の牌は小さく */
+      width: 32px;
       height: auto;
     }
     #center-table {
@@ -42,94 +43,109 @@
       border: 2px solid rgba(255,255,255,0.1);
       border-radius: 15px;
       padding: 20px;
+      margin-bottom: 10px;
     }
     #game-info {
       display: flex;
       align-items: center;
-      gap: 20px;
+      flex-wrap: wrap;
+      gap: 12px;
       background: rgba(0,0,0,0.4);
-      padding: 10px 20px;
+      padding: 10px 14px;
       border-radius: 10px;
-      margin-bottom: 20px;
-    }
-    .center-discard-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      margin: 5px 0;
+      margin-bottom: 14px;
     }
     #my-area {
       text-align: center;
       background: rgba(0,0,0,0.3);
-      padding: 2px;
-      border-radius: 2px;
+      padding: 8px;
+      border-radius: 8px;
     }
     .tsumo-tile {
       margin-left: 20px !important;
     }
+    #room-lobby {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-left: 8px;
+    }
   </style>
 </head>
 <body>
+  {% set hv = hands_view if hands_view else [
+    {'tiles': []},
+    {'tiles': []},
+    {'tiles': []},
+    {'tiles': []}
+  ] %}
   <div id="mahjong-stadium">
     <div id="game-info">
-      <div id="turn-indicator">手番: Player <span id="turn-player">{{ current_turn if hands_view else 0 }}</span></div>
-      <div id="phase-indicator">状態: <span id="phase-text">{{ phase if hands_view else 'discard' }}</span></div>
+      <div id="turn-indicator">手番: Player <span id="turn-player">{{ current_turn if current_turn is defined else 0 }}</span></div>
+      <div id="phase-indicator">状態: <span id="phase-text">{{ phase if phase is defined else 'discard' }}</span></div>
       <div id="round-wind">場風: <span id="round-wind-text">{{ round_wind_label if round_wind_label is defined else '' }}</span></div>
       <div id="honba">本場: <span id="honba-count">{{ honba if honba is defined else 0 }}</span></div>
       <div id="kyotaku">供託: <span id="kyotaku-count">{{ kyotaku_riichi if kyotaku_riichi is defined else 0 }}</span>本</div>
       <div id="dora-indicator-area">
         ドラ表示牌:
         <span id="dora-indicators-wrap">
-        {% if hands_view and dora_indicators %}
+        {% if dora_indicators %}
           {% for d in dora_indicators %}
             <img class="tile dora-tile" src="/static/tiles/{{ d }}.png" alt="{{ d }}" style="width: 40px;" onerror="handleImageError(this, '{{ d }}')">
           {% endfor %}
-        {% elif hands_view and dora_indicator %}
+        {% elif dora_indicator %}
           <img class="tile dora-tile" src="/static/tiles/{{ dora_indicator }}.png" alt="{{ dora_indicator }}" style="width: 40px;" onerror="handleImageError(this, '{{ dora_indicator }}')">
         {% endif %}
         </span>
       </div>
-      <div id="remaining-draws">残りツモ回数: <span id="remaining-draws-count">{{ remaining_draws if hands_view else '' }}</span></div>
-      <form action="/reset" method="get" style="display:inline; margin-left:20px;">
+      <div id="remaining-draws">残りツモ回数: <span id="remaining-draws-count">{{ remaining_draws if remaining_draws is defined else '' }}</span></div>
+      <form action="/reset" method="get" style="display:inline;">
         <button type="submit">新規対局（リセット）</button>
       </form>
-      <button type="button" onclick="applyDebugTenpai()" style="margin-left:8px;">デバッグ配牌</button>
-      <button type="button" onclick="applyDebugRyukyoku()" style="margin-left:8px;">流局デバッグ</button>
+      <div id="room-lobby">
+        <button type="button" id="room-create-btn">卓作成</button>
+        <input id="room-join-input" type="text" maxlength="6" placeholder="ROOM ID" style="width:90px; text-transform:uppercase;" />
+        <button type="button" id="room-join-btn">参加</button>
+        <button type="button" id="room-start-btn">開始</button>
+        <span>卓: <strong id="room-code-value">-</strong></span>
+        <span>席: <strong id="viewer-seat-value">0</strong></span>
+        <span>状態: <strong id="room-status-value">idle</strong></span>
+        <span>v: <strong id="room-version-value">0</strong></span>
+      </div>
     </div>
 
     <div id="opponents-row">
-      {% if hands_view %}
-        <div class="opponent-area" id="opponent-3">
-          <div class="opponent-label">Player 3</div>
-          <div id="melds-display-area-3" style="margin-bottom:6px;"></div>
-          <div class="tiles-row opponent-tiles" id="tiles-row-3">
-            {% for t in hands_view[3].tiles %}
-              <img class="tile opponent-tile clickable" data-player="3" data-index="{{ loop.index0 }}" src="{{ url_for('static', filename='tiles/' + t + '.png') }}" alt="{{ t }}" onerror="handleImageError(this, '{{ t }}')">
-            {% endfor %}
-          </div>
-          <div class="discards" id="discards-3"></div>
+      <div class="opponent-area" id="opponent-3">
+        <div class="opponent-label">Player 3</div>
+        <div id="melds-display-area-3" style="margin-bottom:6px;"></div>
+        <div class="tiles-row opponent-tiles" id="tiles-row-3">
+          {% for t in hv[3].tiles %}
+            <img class="tile opponent-tile clickable" data-player="3" data-index="{{ loop.index0 }}" src="{{ url_for('static', filename='tiles/' + t + '.png') }}" alt="{{ t }}" onerror="handleImageError(this, '{{ t }}')">
+          {% endfor %}
         </div>
-        <div class="opponent-area" id="opponent-2">
-          <div class="opponent-label">Player 2</div>
-          <div id="melds-display-area-2" style="margin-bottom:6px;"></div>
-          <div class="tiles-row opponent-tiles" id="tiles-row-2">
-            {% for t in hands_view[2].tiles %}
-              <img class="tile opponent-tile clickable" data-player="2" data-index="{{ loop.index0 }}" src="{{ url_for('static', filename='tiles/' + t + '.png') }}" alt="{{ t }}" onerror="handleImageError(this, '{{ t }}')">
-            {% endfor %}
-          </div>
-          <div class="discards" id="discards-2"></div>
+        <div class="discards" id="discards-3"></div>
+      </div>
+      <div class="opponent-area" id="opponent-2">
+        <div class="opponent-label">Player 2</div>
+        <div id="melds-display-area-2" style="margin-bottom:6px;"></div>
+        <div class="tiles-row opponent-tiles" id="tiles-row-2">
+          {% for t in hv[2].tiles %}
+            <img class="tile opponent-tile clickable" data-player="2" data-index="{{ loop.index0 }}" src="{{ url_for('static', filename='tiles/' + t + '.png') }}" alt="{{ t }}" onerror="handleImageError(this, '{{ t }}')">
+          {% endfor %}
         </div>
-        <div class="opponent-area" id="opponent-1">
-          <div class="opponent-label">Player 1</div>
-          <div id="melds-display-area-1" style="margin-bottom:6px;"></div>
-          <div class="tiles-row opponent-tiles" id="tiles-row-1">
-            {% for t in hands_view[1].tiles %}
-              <img class="tile opponent-tile clickable" data-player="1" data-index="{{ loop.index0 }}" src="{{ url_for('static', filename='tiles/' + t + '.png') }}" alt="{{ t }}" onerror="handleImageError(this, '{{ t }}')">
-            {% endfor %}
-          </div>
-          <div class="discards" id="discards-1"></div>
+        <div class="discards" id="discards-2"></div>
+      </div>
+      <div class="opponent-area" id="opponent-1">
+        <div class="opponent-label">Player 1</div>
+        <div id="melds-display-area-1" style="margin-bottom:6px;"></div>
+        <div class="tiles-row opponent-tiles" id="tiles-row-1">
+          {% for t in hv[1].tiles %}
+            <img class="tile opponent-tile clickable" data-player="1" data-index="{{ loop.index0 }}" src="{{ url_for('static', filename='tiles/' + t + '.png') }}" alt="{{ t }}" onerror="handleImageError(this, '{{ t }}')">
+          {% endfor %}
         </div>
-      {% endif %}
+        <div class="discards" id="discards-1"></div>
+      </div>
     </div>
 
     <div id="center-table">
@@ -137,936 +153,60 @@
     </div>
 
     <div id="my-area">
-      {# Template block #}
-      {% if hands_view %}
-          {% if hands_view[0] %}
-             <div class="my-label">自分</div>
-          <div class="discards" id="discards-0"></div>
-          <div id="melds-display-area" style="margin-bottom:12px;"></div>
-          <div id="agari-tiles-area" style="margin-bottom:10px;"></div>
-          <div class="tiles-row my-tiles" id="tiles-row-0">
-            {% for t in hands_view[0].tiles %}
-              <img class="tile clickable" data-player="0" data-index="{{ loop.index0 }}" src="{{ url_for('static', filename='tiles/' + t + '.png') }}" alt="{{ t }}">
-            {% endfor %}
-          </div>
-          <button type="button" id="riichi-btn" {% if not can_riichi %}hidden{% endif %} style="background-color: #9c27b0; color: white; margin-right: 10px; margin-top: 8px; margin-bottom: 8px;" onclick="toggleRiichi()">🔥 リーチ</button>
-          <div id="available-calls-area" style="margin-top:12px;"></div>
-        {% endif %}
-      {% endif %}
+      <div class="my-label">あなた</div>
+      <div class="discards" id="discards-0"></div>
+      <div id="melds-display-area" style="margin-bottom:12px;"></div>
+      <div id="agari-tiles-area" style="margin-bottom:10px;"></div>
+      <div class="tiles-row my-tiles" id="tiles-row-0">
+        {% for t in hv[0].tiles %}
+          <img class="tile clickable" data-player="0" data-index="{{ loop.index0 }}" src="{{ url_for('static', filename='tiles/' + t + '.png') }}" alt="{{ t }}">
+        {% endfor %}
+      </div>
+      <button type="button" id="riichi-btn" {% if not can_riichi %}hidden{% endif %} style="background-color: #9c27b0; color: white; margin-right: 10px; margin-top: 8px; margin-bottom: 8px;" onclick="toggleRiichi()">🔥 リーチ</button>
+      <div id="available-calls-area" style="margin-top:12px;"></div>
     </div>
   </div>
 
- <script>
-      // リーチボタンの状態管理
-      let riichiMode = false;
-
-      // リーチボタン押下時の挙動
-      function toggleRiichi() {
-        const riichiBtn = document.getElementById('riichi-btn');
-        riichiMode = !riichiMode;
-        if (riichiMode) {
-          riichiBtn.style.backgroundColor = '#ff9800';
-          riichiBtn.innerText = 'リーチ宣言中！';
-        } else {
-          riichiBtn.style.backgroundColor = '#9c27b0';
-          riichiBtn.innerText = '🔥 リーチ';
-        }
-      }
-    function handleImageError(element, tileName) {
-      if (element.src.endsWith('.png')) {
-        element.onerror = null;
-        element.src = '/static/tiles/' + tileName + '.svg';
-      }
-    }
-
-    // Jinja2の出力を一度文字列として受け取り、JSオブジェクトとしてパース（波線対策）
-    const handsView = JSON.parse('{{ hands_view | tojson | safe if hands_view else "null" }}');
-    const agariTilesView = JSON.parse('{{ agari_tiles_view | tojson | safe if agari_tiles_view else "null" }}');
-    const pendingCalls = JSON.parse('{{ pending_calls | tojson | safe if pending_calls else "[]" }}');
-    const lastDiscarded = JSON.parse('{{ last_discarded | tojson | safe if last_discarded else "null" }}');
-    const initialIsRiichi = JSON.parse('{{ is_riichi | tojson | safe if is_riichi is defined else "[false, false, false, false]" }}');
-    const initialIppatsuEligible = JSON.parse('{{ ippatsu_eligible | tojson | safe if ippatsu_eligible is defined else "[false, false, false, false]" }}');
-    const initialFuritenList = JSON.parse('{{ furiten_list | tojson | safe if furiten_list is defined else "[false, false, false, false]" }}');
-    const initialCanRiichi = JSON.parse('{{ can_riichi | tojson | safe if can_riichi is defined else "false" }}');
-    const initialSeatWindLabels = JSON.parse('{{ seat_wind_labels | tojson | safe if seat_wind_labels is defined else "[\"東\", \"南\", \"西\", \"北\"]" }}');
-    const initialRoundWindLabel = JSON.parse('{{ round_wind_label | tojson | safe if round_wind_label is defined else "\"東\"" }}');
-    const initialPoints = JSON.parse('{{ points | tojson | safe if points is defined else "[25000, 25000, 25000, 25000]" }}');
-    const initialKyotakuRiichi = parseInt('{{ kyotaku_riichi if kyotaku_riichi is defined else 0 }}');
-    const initialHonba = parseInt('{{ honba if honba is defined else 0 }}');
-    const initialDoraIndicators = JSON.parse('{{ dora_indicators | tojson | safe if dora_indicators is defined else "[]" }}');
-    const initialDoraIndicator = JSON.parse('{{ dora_indicator | tojson | safe if dora_indicator is defined else "null" }}');
-  
-  // 数値と文字列も引用符で囲むことでJSの文法エラーを防ぐ
-    let currentTurn = parseInt('{{ current_turn if current_turn is defined else 0 }}');
-    let gamePhase = '{{ phase if phase is defined else "discard" }}';
-
-    const discards = handsView ? handsView.map(h => h.discards) : [[], [], [], []];
-    const initialMelds = handsView ? handsView.map(h => h.melds) : [[], [], [], []];
-    const initialShantenList = handsView ? handsView.map(h => h.shanten) : [null, null, null, null];
-    const initialAgariTiles = agariTilesView || [[], [], [], []];
-    const initialPendingCalls = pendingCalls || [];
-    const initialLastDiscarded = lastDiscarded || null;
-    let lastDrawnTile = null;
-    window.player0_draw = null;
-    window.shantenValues = initialShantenList;
-    let is_riichi = initialIsRiichi;
-    let ippatsu_eligible = initialIppatsuEligible;
-    let furiten_list = initialFuritenList;
-    let can_riichi = initialCanRiichi;
-    let seatWindLabels = initialSeatWindLabels;
-    let roundWindLabel = initialRoundWindLabel;
-    let playerPoints = initialPoints;
-    let kyotakuRiichi = Number.isNaN(initialKyotakuRiichi) ? 0 : initialKyotakuRiichi;
-    let honbaCount = Number.isNaN(initialHonba) ? 0 : initialHonba;
-    let currentDoraIndicators = (Array.isArray(initialDoraIndicators) && initialDoraIndicators.length > 0)
-      ? [...initialDoraIndicators]
-      : (initialDoraIndicator ? [initialDoraIndicator] : []);
-
-    function setPointsFromData(data) {
-      if (!data || !Array.isArray(data.points)) return;
-      playerPoints = data.points;
-    }
-
-    function updatePlayerStatusBadges(isRiichiList, ippatsuList, furitenList) {
-      for (let p = 0; p < 4; p++) {
-        const labelElem = (p === 0)
-          ? document.querySelector('.my-label')
-          : document.querySelector('#opponent-' + p + ' .opponent-label');
-        if (!labelElem) continue;
-
-        const windLabel = (seatWindLabels && seatWindLabels[p]) ? seatWindLabels[p] : '';
-        const points = (playerPoints && typeof playerPoints[p] !== 'undefined') ? playerPoints[p] : 0;
-        const baseText = (p === 0)
-          ? ('あなた (Player 0) [' + windLabel + '] ' + points + '点')
-          : ('Player ' + p + ' [' + windLabel + '] ' + points + '点');
-        let html = baseText;
-        if (isRiichiList && isRiichiList[p]) {
-          html += ' <span class="status-badge riichi-badge">リーチ</span>';
-        }
-        if (ippatsuList && ippatsuList[p]) {
-          html += ' <span class="status-badge ippatsu-badge">一発有効中</span>';
-        }
-        if (furitenList && furitenList[p]) {
-          html += ' <span class="status-badge furiten-badge">フリテン</span>';
-        }
-        labelElem.innerHTML = html;
-      }
-    }
-
-    function setTileClickHandlers() {
-            // リーチボタンの表示・状態
-            const riichiBtn = document.getElementById('riichi-btn');
-            if (typeof can_riichi !== 'undefined' && riichiBtn) {
-              if (can_riichi) {
-                riichiBtn.style.display = '';
-              } else {
-                riichiBtn.style.display = 'none';
-                riichiMode = false;
-                riichiBtn.classList.remove('active');
-              }
-            }
-      // リーチ状態かつ自分のターンならクリック不可
-      const isPlayer0Riichi = (typeof is_riichi !== 'undefined') ? is_riichi[0] : false;
-      const isPlayer0Turn = (currentTurn === 0);
-
-      document.querySelectorAll('img[data-player][data-index]').forEach(img => {
-        const player = parseInt(img.getAttribute('data-player'));
-        // リーチ状態かつ自分のターンならクリック不可
-        const isActive = (gamePhase !== 'call_wait') && (player === currentTurn) && !(isPlayer0Riichi && isPlayer0Turn);
-        img.classList.toggle('clickable', isActive);
-        img.style.opacity = isActive ? '1' : '0.72';
-        img.title = isActive ? '打牌できます' : ('現在の手番は Player ' + currentTurn + ' です');
-
-        img.onclick = function() {
-          if (!isActive) return;
-          if (gamePhase === 'call_wait') {
-            alert('鳴き判定中です。ポン/チー/スルーを選択してください。');
-            return;
-          }
-          const player = parseInt(this.getAttribute('data-player'));
-          const idx = parseInt(this.getAttribute('data-index'));
-          if (player !== currentTurn) {
-            alert('現在の手番は Player ' + currentTurn + ' です。');
-            return;
-          }
-          discardTile(player, idx, riichiMode);
-        };
-      });
-    }
-
-    function disableTileClickHandlers() {
-      document.querySelectorAll('img[data-player][data-index]').forEach(img => {
-        img.onclick = null;
-        img.classList.remove('clickable');
-        img.style.opacity = '0.72';
-      });
-    }
-
-    function syncDiscardsFromServer(data) {
-      if (!data || !data.discards || !Array.isArray(data.discards)) return;
-      for (let p = 0; p < discards.length; p++) {
-        discards[p] = Array.isArray(data.discards[p]) ? [...data.discards[p]] : [];
-        renderDiscards(p);
-      }
-    }
-
-    function renderDoraIndicators(doraIndicators) {
-      const wrap = document.getElementById('dora-indicators-wrap');
-      if (!wrap) return;
-      wrap.innerHTML = '';
-
-      const indicators = Array.isArray(doraIndicators) ? doraIndicators : [];
-      indicators.forEach(tile => {
-        const img = document.createElement('img');
-        img.className = 'tile dora-tile';
-        img.style.width = '40px';
-        img.src = '/static/tiles/' + tile + '.png';
-        img.alt = tile;
-        img.onerror = function() { handleImageError(this, tile); };
-        wrap.appendChild(img);
-      });
-    }
-
-    function getDoraIndicatorsForRender(data) {
-      if (data && Array.isArray(data.dora_indicators) && data.dora_indicators.length > 0) {
-        currentDoraIndicators = [...data.dora_indicators];
-        return currentDoraIndicators;
-      }
-      if (data && typeof data.dora_indicator === 'string' && data.dora_indicator) {
-        currentDoraIndicators = [data.dora_indicator];
-        return currentDoraIndicators;
-      }
-      return [...currentDoraIndicators];
-    }
-
-function canShowTsumoAction() {
-      // 🔴 ツモアガリできるかどうかの判定
-      return currentTurn === 0 && gamePhase === 'discard' && !!lastDrawnTile && window.canTsumoAgari;
-    }
-
-    function renderSelfActions() {
-      if (typeof window.availableAnkanTiles === 'undefined') {
-        window.availableAnkanTiles = JSON.parse('{{ available_ankan_tiles | tojson | safe if available_ankan_tiles is defined else "[]" }}');
-      }
-      const area = document.getElementById('available-calls-area');
-      if (!area) return;
-      area.innerHTML = '';
-
-      // 🔴 ツモボタンも暗槓ボタンも出せない時は何もしない
-      const canTsumo = canShowTsumoAction();
-      const canAnkan = window.availableAnkanTiles && Array.isArray(window.availableAnkanTiles) && window.availableAnkanTiles.length > 0;
-      
-      // 自分のターンで「discard」フェーズの時のみボタンを出す権利がある
-      if (currentTurn !== 0 || gamePhase !== 'discard') {
-         return;
-      }
-      
-      if (!canTsumo && !canAnkan) {
-         return;
-      }
-
-      const box = document.createElement('div');
-      box.style.margin = '6px 0';
-      box.style.padding = '6px';
-      box.style.background = 'rgba(255,255,255,0.05)';
-      box.style.borderRadius = '6px';
-
-      const label = document.createElement('strong');
-      label.innerText = 'Player 0: ';
-      box.appendChild(label);
-
-      // ツモボタン（条件を満たした時のみ）
-      if (canTsumo) {
-        const tsumoBtn = document.createElement('button');
-        tsumoBtn.innerText = 'ツモ';
-        tsumoBtn.onclick = () => checkAgari();
-        box.appendChild(tsumoBtn);
-      }
-
-      // 暗槓ボタン
-      if (canAnkan) {
-        window.availableAnkanTiles.forEach(tile => {
-          const ankanBtn = document.createElement('button');
-          ankanBtn.innerText = '暗槓 ' + tile;
-          ankanBtn.onclick = () => applyAnkan(tile);
-          // ツモボタンと少し隙間をあける
-          ankanBtn.style.marginLeft = '8px';
-          box.appendChild(ankanBtn);
-        });
-      }
-
-      area.appendChild(box);
-    }
-
-    function renderActionArea(availableCalls, discardedTile) {
-      if (availableCalls && availableCalls.length > 0) {
-        renderAvailableCalls(availableCalls, discardedTile);
-        return;
-      }
-      renderSelfActions();
-    }
-
-    function renderActionArea(availableCalls, discardedTile) {
-      if (availableCalls && availableCalls.length > 0) {
-        renderAvailableCalls(availableCalls, discardedTile);
-        return;
-      }
-      renderSelfActions();
-    }
-
-    // 🔴 ここから下のコードを丸ごと追加してください！ 🔴
-    async function applyAnkan(tile) {
-      const res = await fetch('/apply_ankan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ player_id: 0, tile: tile })
-      });
-      
-      if (!res.ok) {
-        alert('暗槓エラー: ' + (await res.text()));
-        return;
-      }
-      
-      const data = await res.json();
-      
-      window.availableAnkanTiles = data.available_ankan_tiles || [];
-      window.canTsumoAgari = (typeof data.can_tsumo_agari !== 'undefined') ? data.can_tsumo_agari : false;
-      
-      // UIの更新処理
-      is_riichi = data.is_riichi || is_riichi;
-      ippatsu_eligible = data.ippatsu_eligible || ippatsu_eligible;
-      furiten_list = data.furiten_list || furiten_list;
-      can_riichi = (typeof data.can_riichi !== 'undefined') ? data.can_riichi : can_riichi;
-      seatWindLabels = data.seat_wind_labels || seatWindLabels;
-      roundWindLabel = (typeof data.round_wind_label !== 'undefined') ? data.round_wind_label : roundWindLabel;
-      honbaCount = (typeof data.honba !== 'undefined') ? data.honba : honbaCount;
-      updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
-      
-      currentTurn = data.current_turn;
-      gamePhase = data.phase;
-      window.player0_draw = data.next_draw;
-      window.shantenValues = data.shanten_list;
-      lastDrawnTile = data.next_draw;
-      
-      updateHands(data.hands, data.shanten_list);
-      syncDiscardsFromServer(data);
-      displayAllMelds(data.melds || [[], [], [], []]);
-      renderAgariTiles((data.agari_tiles && data.agari_tiles[0]) ? data.agari_tiles[0] : []);
-      renderDoraIndicators(getDoraIndicatorsForRender(data));
-      refreshTurnInfo();
-      renderActionArea(data.available_calls, data.discarded_tile);
-      
-      if (typeof data.remaining_draws !== 'undefined') {
-        const drawsElem = document.getElementById('remaining-draws-count');
-        if (drawsElem) drawsElem.textContent = data.remaining_draws;
-      }
-      
-      if (data.is_game_over) {
-        document.getElementById('gameover-message').style.display = 'block';
-        disableTileClickHandlers();
-      } else {
-        document.getElementById('gameover-message').style.display = 'none';
-        setTileClickHandlers();
-      }
-    }
-
-    // 誤って消えていた discardTile 関数を復元・修正
-    async function discardTile(playerId, idx) {
-      const formData = new FormData();
-      formData.append('player_id', playerId);
-      formData.append('discard_index', idx);
-      if (riichiMode) formData.append('declare_riichi', 'true');
-      const res = await fetch('/discard', { method: 'POST', body: formData });
-      if (!res.ok) {
-        alert('エラー: ' + (await res.text()));
-        return;
-      }
-      const data = await res.json();
-      // サーバーから暗槓可能牌リストとツモアガリ可否を受け取る
-      window.availableAnkanTiles = data.available_ankan_tiles || [];
-      window.canTsumoAgari = (typeof data.can_tsumo_agari !== 'undefined') ? data.can_tsumo_agari : true;
-      // デバッグ用: サーバーから返ってきたis_riichiリストを出力
-      console.log("--- Server Response: is_riichi List ---");
-      console.table(data.is_riichi);
-
-      is_riichi = data.is_riichi || is_riichi;
-      ippatsu_eligible = data.ippatsu_eligible || ippatsu_eligible;
-      furiten_list = data.furiten_list || furiten_list;
-      setPointsFromData(data);
-      can_riichi = (typeof data.can_riichi !== 'undefined') ? data.can_riichi : can_riichi;
-      seatWindLabels = data.seat_wind_labels || seatWindLabels;
-      roundWindLabel = (typeof data.round_wind_label !== 'undefined') ? data.round_wind_label : roundWindLabel;
-      honbaCount = (typeof data.honba !== 'undefined') ? data.honba : honbaCount;
-      kyotakuRiichi = (typeof data.kyotaku_riichi !== 'undefined') ? data.kyotaku_riichi : kyotakuRiichi;
-      updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
-
-      // リーチボタンの表示制御
-      const riichiBtn = document.getElementById('riichi-btn');
-      if (riichiBtn && typeof data.can_riichi !== 'undefined') {
-        if (data.can_riichi) {
-          riichiBtn.style.display = 'inline-block';
-        } else {
-          riichiBtn.style.display = 'none';
-          if (typeof isDeclaringRiichi !== 'undefined') {
-            isDeclaringRiichi = false;
-          }
-          riichiBtn.style.backgroundColor = '#9c27b0';
-          riichiBtn.innerText = '🔥 リーチ';
-        }
-      }
-
-      currentTurn = data.current_turn;
-      gamePhase = data.phase;
-      window.player0_draw = data.next_draw;
-      window.shantenValues = data.shanten_list;
-      lastDrawnTile = data.next_draw;
-
-      updateHands(data.hands, data.shanten_list);
-      syncDiscardsFromServer(data);
-      displayAllMelds(data.melds || [[], [], [], []]);
-      renderAgariTiles((data.agari_tiles && data.agari_tiles[0]) ? data.agari_tiles[0] : []);
-      renderDoraIndicators(getDoraIndicatorsForRender(data));
-      refreshTurnInfo();
-      renderActionArea(data.available_calls, data.discarded_tile);
-
-      renderDoraIndicators(getDoraIndicatorsForRender(data));
-
-      if (typeof data.remaining_draws !== 'undefined') {
-        const drawsElem = document.getElementById('remaining-draws-count');
-        if (drawsElem) drawsElem.textContent = data.remaining_draws;
-      }
-
-      if (data.is_game_over) {
-        document.getElementById('gameover-message').style.display = 'block';
-        disableTileClickHandlers();
-      } else {
-        document.getElementById('gameover-message').style.display = 'none';
-        setTileClickHandlers();
-      }
-    }
-
-    async function applyDebugTenpai() {
-      const res = await fetch('/debug_tenpai', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' }
-      });
-      if (!res.ok) {
-        alert('デバッグ配牌エラー: ' + (await res.text()));
-        return;
-      }
-
-      const data = await res.json();
-      window.availableAnkanTiles = data.available_ankan_tiles || [];
-      window.canTsumoAgari = (typeof data.can_tsumo_agari !== 'undefined') ? data.can_tsumo_agari : true;
-      is_riichi = data.is_riichi || is_riichi;
-      ippatsu_eligible = data.ippatsu_eligible || ippatsu_eligible;
-      furiten_list = data.furiten_list || furiten_list;
-      setPointsFromData(data);
-      can_riichi = (typeof data.can_riichi !== 'undefined') ? data.can_riichi : can_riichi;
-      seatWindLabels = data.seat_wind_labels || seatWindLabels;
-      roundWindLabel = (typeof data.round_wind_label !== 'undefined') ? data.roundWindLabel : roundWindLabel;
-      honbaCount = (typeof data.honba !== 'undefined') ? data.honba : honbaCount;
-      kyotakuRiichi = (typeof data.kyotaku_riichi !== 'undefined') ? data.kyotaku_riichi : kyotakuRiichi;
-
-      currentTurn = data.current_turn;
-      gamePhase = data.phase;
-      window.player0_draw = data.next_draw;
-      window.shantenValues = data.shanten_list;
-      lastDrawnTile = data.next_draw;
-
-      updateHands(data.hands, data.shanten_list);
-      syncDiscardsFromServer(data);
-      displayAllMelds(data.melds || [[], [], [], []]);
-      renderAgariTiles((data.agari_tiles && data.agari_tiles[0]) ? data.agari_tiles[0] : []);
-      refreshTurnInfo();
-      renderActionArea(data.available_calls, data.discarded_tile);
-      updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
-
-      renderDoraIndicators(getDoraIndicatorsForRender(data));
-
-      if (typeof data.remaining_draws !== 'undefined') {
-        const drawsElem = document.getElementById('remaining-draws-count');
-        if (drawsElem) drawsElem.textContent = data.remaining_draws;
-      }
-
-      document.getElementById('gameover-message').style.display = 'none';
-      setTileClickHandlers();
-      alert('デバッグ配牌を適用しました（Player 0 聴牌）。');
-    }
-
-    async function applyDebugRyukyoku() {
-      const res = await fetch('/debug_ryukyoku', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' }
-      });
-      if (!res.ok) {
-        alert('流局デバッグエラー: ' + (await res.text()));
-        return;
-      }
-
-      const data = await res.json();
-      window.availableAnkanTiles = data.available_ankan_tiles || [];
-      window.canTsumoAgari = (typeof data.can_tsumo_agari !== 'undefined') ? data.can_tsumo_agari : true;
-      is_riichi = data.is_riichi || is_riichi;
-      ippatsu_eligible = data.ippatsu_eligible || ippatsu_eligible;
-      furiten_list = data.furiten_list || furiten_list;
-      setPointsFromData(data);
-      can_riichi = (typeof data.can_riichi !== 'undefined') ? data.can_riichi : can_riichi;
-      seatWindLabels = data.seat_wind_labels || seatWindLabels;
-      roundWindLabel = (typeof data.round_wind_label !== 'undefined') ? data.roundWindLabel : roundWindLabel;
-      honbaCount = (typeof data.honba !== 'undefined') ? data.honba : honbaCount;
-      kyotakuRiichi = (typeof data.kyotaku_riichi !== 'undefined') ? data.kyotaku_riichi : kyotakuRiichi;
-
-      currentTurn = data.current_turn;
-      gamePhase = data.phase;
-      window.player0_draw = data.next_draw;
-      window.shantenValues = data.shanten_list;
-      lastDrawnTile = data.next_draw;
-
-      updateHands(data.hands, data.shanten_list);
-      syncDiscardsFromServer(data);
-      displayAllMelds(data.melds || [[], [], [], []]);
-      renderAgariTiles((data.agari_tiles && data.agari_tiles[0]) ? data.agari_tiles[0] : []);
-      refreshTurnInfo();
-      renderActionArea(data.available_calls, data.discarded_tile);
-      updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
-
-      renderDoraIndicators(getDoraIndicatorsForRender(data));
-
-      if (typeof data.remaining_draws !== 'undefined') {
-        const drawsElem = document.getElementById('remaining-draws-count');
-        if (drawsElem) drawsElem.textContent = data.remaining_draws;
-      }
-
-      document.getElementById('gameover-message').style.display = 'none';
-      setTileClickHandlers();
-      alert('流局デバッグを適用しました（山を3ツモまで減らしました）。');
-    }
-
-    function refreshTurnInfo() {
-      const turnElem = document.getElementById('turn-player');
-      const phaseElem = document.getElementById('phase-text');
-      const roundWindElem = document.getElementById('round-wind-text');
-      const honbaElem = document.getElementById('honba-count');
-      const kyotakuElem = document.getElementById('kyotaku-count');
-      if (turnElem) turnElem.textContent = currentTurn;
-      if (phaseElem) phaseElem.textContent = gamePhase;
-      if (roundWindElem) roundWindElem.textContent = roundWindLabel;
-      if (honbaElem) honbaElem.textContent = honbaCount;
-      if (kyotakuElem) kyotakuElem.textContent = kyotakuRiichi;
-    }
-
-    function renderAvailableCalls(availableCalls, discardedTile) {
-      const area = document.getElementById('available-calls-area');
-      area.innerHTML = '';
-      const title = document.createElement('div');
-      title.innerText = '鳴き可能: 最近の捨て牌 ' + (discardedTile || '');
-      area.appendChild(title);
-
-      availableCalls.forEach(entry => {
-        const pid = entry.player_id;
-        const calls = entry.calls;
-        const box = document.createElement('div');
-        box.style.margin = '6px 0';
-        box.style.padding = '6px';
-        box.style.background = 'rgba(255,255,255,0.05)';
-        box.style.borderRadius = '6px';
-        const label = document.createElement('strong');
-        label.innerText = 'Player ' + pid + ':';
-        box.appendChild(label);
-
-        // Pong
-        if (calls.can_pong) {
-          const b = document.createElement('button');
-          b.innerText = 'ポン';
-          b.onclick = () => applyCall(pid, 'pong', [discardedTile]);
-          box.appendChild(b);
-        }
-
-        // Chow: show combos if available
-        if (calls.can_chow && entry.chow_combos && entry.chow_combos.length > 0) {
-          entry.chow_combos.forEach(combo => {
-            const cb = document.createElement('button');
-            cb.innerText = 'チー ' + combo.join(' ');
-            cb.onclick = () => applyCall(pid, 'chow', combo);
-            box.appendChild(cb);
-          });
-        }
-
-        // Kan
-        if (calls.can_kan) {
-          const kb = document.createElement('button');
-          kb.innerText = 'カン';
-          kb.onclick = () => applyCall(pid, 'kan', [discardedTile]);
-          box.appendChild(kb);
-        }
-
-        // Ron
-        if (calls.can_ron) {
-          const rb = document.createElement('button');
-          rb.innerText = 'ロン';
-          rb.onclick = () => applyCall(pid, 'ron', [discardedTile]);
-          box.appendChild(rb);
-        }
-
-        // Pass
-        const pb = document.createElement('button');
-        pb.innerText = 'スルー';
-        pb.onclick = () => applyCall(pid, 'pass', []);
-        box.appendChild(pb);
-
-        area.appendChild(box);
-      });
-    }
-
-    async function applyCall(player_id, action, tiles) {
-      const res = await fetch('/apply_call', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ player_id: player_id, action: action, tiles: tiles })
-      });
-      if (!res.ok) {
-        alert('鳴き実行エラー: ' + (await res.text()));
-        return;
-      }
-      const data = await res.json();
-
-      is_riichi = data.is_riichi || is_riichi;
-      ippatsu_eligible = data.ippatsu_eligible || ippatsu_eligible;
-      furiten_list = data.furiten_list || furiten_list;
-      setPointsFromData(data);
-      can_riichi = (typeof data.can_riichi !== 'undefined') ? data.can_riichi : can_riichi;
-      seatWindLabels = data.seat_wind_labels || seatWindLabels;
-      roundWindLabel = (typeof data.round_wind_label !== 'undefined') ? data.round_wind_label : roundWindLabel;
-      honbaCount = (typeof data.honba !== 'undefined') ? data.honba : honbaCount;
-      kyotakuRiichi = (typeof data.kyotaku_riichi !== 'undefined') ? data.kyotaku_riichi : kyotakuRiichi;
-      updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
-
-      if (data.agari || data.action === 'ron') {
-        showAgariResult(data);
-      }
-
-      currentTurn = data.current_turn;
-      gamePhase = data.phase;
-      window.shantenValues = data.shanten_list;
-      window.player0_draw = data.next_draw;
-      lastDrawnTile = data.next_draw;
-      updateHands(data.hands, data.shanten_list);
-      syncDiscardsFromServer(data);
-      displayAllMelds(data.melds || [[], [], [], []]);
-      renderAgariTiles((data.agari_tiles && data.agari_tiles[0]) ? data.agari_tiles[0] : []);
-      refreshTurnInfo();
-
-      renderActionArea(data.available_calls, data.discarded_tile);
-
-      if (typeof data.remaining_draws !== 'undefined') {
-        const drawsElem = document.getElementById('remaining-draws-count');
-        if (drawsElem) drawsElem.textContent = data.remaining_draws;
-      }
-
-      if (data.is_game_over) {
-        document.getElementById('gameover-message').style.display = 'block';
-        disableTileClickHandlers();
-      } else {
-        document.getElementById('gameover-message').style.display = 'none';
-        setTileClickHandlers();
-      }
-    }
-    
-    function renderMeldsForPlayer(playerId, melds) {
-      const area = document.getElementById(playerId === 0 ? 'melds-display-area' : ('melds-display-area-' + playerId));
-      if (!area) return;
-      area.innerHTML = '';
-
-      if (!melds || melds.length === 0) return;
-      
-      const title = document.createElement('div');
-      title.innerText = '副露:';
-      title.style.fontWeight = 'bold';
-      title.style.marginBottom = '6px';
-      title.style.fontSize = playerId === 0 ? '1em' : '0.85em';
-      area.appendChild(title);
-      
-      melds.forEach(meld => {
-        const box = document.createElement('div');
-        box.style.display = 'flex';
-        box.style.gap = '4px';
-        box.style.marginBottom = '4px';
-        
-        // 🔴 ここを修正：サーバーから辞書型(dict)で来た場合と、リスト(array)で来た場合の両方に対応
-        const tilesToRender = meld.tiles ? meld.tiles : meld;
-
-        tilesToRender.forEach(tile => {
-          const img = document.createElement('img');
-          img.className = 'tile';
-          if (playerId === 0) {
-            img.style.width = '40px';
-            img.style.height = '50px';
-          } else {
-            img.style.width = '24px';
-            img.style.height = '34px';
-          }
-          img.src = '/static/tiles/' + tile + '.png';
-          img.alt = tile;
-          img.onerror = function() { handleImageError(this, tile); };
-          box.appendChild(img);
-        });
-        
-        area.appendChild(box);
-      });
-    }
-
-    function displayAllMelds(allMelds) {
-      for (let p = 0; p < 4; p++) {
-        renderMeldsForPlayer(p, (allMelds && allMelds[p]) ? allMelds[p] : []);
-      }
-    }
-
-    function renderAgariTiles(agariTiles) {
-      const area = document.getElementById('agari-tiles-area');
-      if (!area) return;
-      area.innerHTML = '';
-
-      if (!agariTiles || agariTiles.length === 0) {
-        return;
-      }
-
-      const title = document.createElement('div');
-      title.innerText = '待ち牌:';
-      title.style.fontWeight = 'bold';
-      title.style.marginBottom = '4px';
-      area.appendChild(title);
-
-      const row = document.createElement('div');
-      row.style.display = 'flex';
-      row.style.gap = '4px';
-      row.style.justifyContent = 'center';
-
-      agariTiles.forEach(tile => {
-        const img = document.createElement('img');
-        img.className = 'tile';
-        img.style.width = '30px';
-        img.style.height = '42px';
-        img.src = '/static/tiles/' + tile + '.png';
-        img.alt = tile;
-        img.onerror = function() { handleImageError(this, tile); };
-        row.appendChild(img);
-      });
-
-      area.appendChild(row);
-    }
-
-    async function checkAgari() {
-      if (!lastDrawnTile) {
-        alert('引いた牌がありません');
-        return;
-      }
-      // 🔴 ここを追加：今、画面上で自分（Player 0）がリーチしているかを確認する
-      const isActuallyRiichi = (is_riichi && is_riichi[0]) ? true : false;
-
-      const res = await fetch('/check_agari', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          player_id: 0, 
-          win_tile: lastDrawnTile, 
-          is_tsumo: true,
-          is_riichi: isActuallyRiichi // 🔴 ここを追加：リーチ情報をサーバーに送る
-        })
-      });
-      if (!res.ok) {
-        alert('エラー: ' + (await res.text()));
-        return;
-      }
-      const data = await res.json();
-      seatWindLabels = data.seat_wind_labels || seatWindLabels;
-      roundWindLabel = (typeof data.round_wind_label !== 'undefined') ? data.round_wind_label : roundWindLabel;
-      honbaCount = (typeof data.honba !== 'undefined') ? data.honba : honbaCount;
-      kyotakuRiichi = (typeof data.kyotaku_riichi !== 'undefined') ? data.kyotaku_riichi : kyotakuRiichi;
-      is_riichi = data.is_riichi || is_riichi;
-      ippatsu_eligible = data.ippatsu_eligible || ippatsu_eligible;
-      furiten_list = data.furiten_list || furiten_list;
-      setPointsFromData(data);
-      can_riichi = (typeof data.can_riichi !== 'undefined') ? data.can_riichi : can_riichi;
-
-      currentTurn = data.current_turn;
-      gamePhase = data.phase;
-      window.shantenValues = data.shanten_list;
-      window.player0_draw = data.next_draw;
-      lastDrawnTile = data.next_draw;
-
-      updateHands(data.hands, data.shanten_list);
-      syncDiscardsFromServer(data);
-      displayAllMelds(data.melds || [[], [], [], []]);
-      renderAgariTiles((data.agari_tiles && data.agari_tiles[0]) ? data.agari_tiles[0] : []);
-      renderDoraIndicators(getDoraIndicatorsForRender(data));
-
-      renderActionArea(data.available_calls, data.discarded_tile);
-
-      refreshTurnInfo();
-      updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
-
-      if (data.is_game_over) {
-        document.getElementById('gameover-message').style.display = 'block';
-        disableTileClickHandlers();
-      } else {
-        document.getElementById('gameover-message').style.display = 'none';
-        setTileClickHandlers();
-      }
-
-      showAgariResult(data);
-    }
-
-    function showAgariResult(data) {
-      if (!data.agari) { alert('アガっていません'); return; }
-      const winners = (Array.isArray(data.winners) && data.winners.length > 0)
-        ? data.winners
-        : [{
-            player_id: data.player_id,
-            win_tile: data.win_tile,
-            value: data.value,
-            point_movements: data.point_movements || [],
-            ura_dora_indicator: data.ura_dora_indicator,
-          }];
-
-      const invalidWinner = winners.find(w => !w.value || !w.value.valid);
-      if (invalidWinner) {
-        alert('アガリが成立していません: ' + (invalidWinner.value ? invalidWinner.value.error : 'Unknown error'));
-        return;
-      }
-
-      let message = `★ アガり成功！${winners.length > 1 ? '（複数ロン）' : ''}`;
-      winners.forEach((winner, idx) => {
-        const value = winner.value;
-        message += `\n\n[和了者 ${idx + 1}] Player ${winner.player_id}`;
-        message += `\n和了牌: ${winner.win_tile}`;
-        message += `\n翻数: ${value.han}翻`;
-        message += `\n符数: ${value.fu}符`;
-        message += `\n点数: ${value.cost.main}点（全員から合計 ${value.cost.total}点）`;
-        message += `\n限度: ${value.limit}`;
-        message += `\n役: ${value.yaku.join(', ')}`;
-        message += `\n裏ドラ表示牌: ${winner.ura_dora_indicator ? winner.ura_dora_indicator : 'なし'}`;
-        if (Array.isArray(winner.point_movements) && winner.point_movements.length > 0) {
-          const movementLines = winner.point_movements.map(m => `Player ${m.from} -> Player ${m.to}: ${m.amount}点`);
-          message += `\n点数移動:\n${movementLines.join('\n')}`;
-        }
-      });
-
-      if (data.round_result && Array.isArray(data.round_result.total_point_movements)) {
-        const totalLines = data.round_result.total_point_movements
-          .map(m => `Player ${m.from} -> Player ${m.to}: ${m.amount}点`)
-          .join('\n');
-        message += `\n\n局全体の点数移動:\n${totalLines}`;
-      }
-      if (Array.isArray(data.points_after)) {
-        message += `\n\n持ち点: ${data.points_after.map((pt, i) => `P${i}=${pt}`).join(' / ')}`;
-      }
-      if (data.final_settlement && Array.isArray(data.final_settlement.ranking)) {
-        const rankingText = data.final_settlement.ranking
-          .map(r => `${r.rank}位: P${r.player_id} ${r.points}点 (差分 ${r.delta >= 0 ? '+' : ''}${r.delta})`)
-          .join('\n');
-        message += `\n\n=== 終局精算 ===\n${rankingText}`;
-      }
-      alert(message);
-    }
-
-function updateHands(hands, shantenList) {
-      console.log('updateHands called with:', hands.length, 'players');
-      for (let p = 0; p < hands.length; ++p) {
-        const row = document.getElementById('tiles-row-' + p);
-        if (!row) {
-          console.warn('tiles-row-' + p + ' not found');
-          continue;
-        }
-        row.innerHTML = '';
-        
-        if (p === 0) {
-          const hand = hands[0];
-          const drawTile = window.player0_draw;
-          
-          if (hand.length === 14 && drawTile) {
-            const drawIdx = hand.lastIndexOf(drawTile); 
-            let normalTiles = [];
-            let tsumoTileNode = null;
-            hand.forEach((t, i) => {
-              const img = document.createElement('img');
-              img.className = 'tile clickable';
-              img.setAttribute('data-player', 0);
-              img.setAttribute('data-index', i);
-              img.src = '/static/tiles/' + t + '.png';
-              img.alt = t;
-              img.onerror = function() { handleImageError(this, t); };
-              if (i === drawIdx) {
-                img.classList.add('tsumo-tile');
-                tsumoTileNode = img;
-              } else {
-                normalTiles.push(img);
-              }
-            });
-            normalTiles.forEach(node => row.appendChild(node));
-            if (tsumoTileNode) row.appendChild(tsumoTileNode);
-          } else {
-            hand.forEach((t, i) => {
-              const img = document.createElement('img');
-              img.className = 'tile clickable';
-              img.setAttribute('data-player', 0);
-              img.setAttribute('data-index', i);
-              img.src = '/static/tiles/' + t + '.png';
-              img.alt = t;
-              img.onerror = function() { handleImageError(this, t); };
-              row.appendChild(img);
-            });
-          }
-        } else {
-          const hand = hands[p];
-          for (let i = 0; i < hand.length; ++i) {
-            const t = hand[i];
-            const img = document.createElement('img');
-            img.className = 'tile opponent-tile';
-            img.setAttribute('data-player', p);
-            img.setAttribute('data-index', i);
-            img.src = '/static/tiles/' + t + '.png';
-            img.alt = t;
-            img.onerror = function() { handleImageError(this, t); };
-            row.appendChild(img);
-          }
-        }
-        
-        const shantenSpan = document.getElementById('shanten-' + p);
-        if (shantenSpan) {
-          shantenSpan.innerText = (shantenList && shantenList[p] !== undefined) ? shantenList[p] : '?';
-        }
-      } // ← forループの終わり
-    }   
-
-    function renderDiscards(player) {
-      let div = document.getElementById('discards-' + player);
-      if (!div) return;
-      div.innerHTML = '';
-      discards[player].forEach(t => {
-        const img = document.createElement('img');
-        img.src = '/static/tiles/' + t + '.png';
-        img.alt = t;
-        img.onerror = function() { handleImageError(this, t); };
-        div.appendChild(img);
-      });
-    }
-
-    // 初期化
-    if (document.querySelectorAll('img[data-player][data-index]').length > 0) {
-      setTileClickHandlers();
-    }
-    updatePlayerStatusBadges(is_riichi, ippatsu_eligible, furiten_list);
-
-    refreshTurnInfo();
-    displayAllMelds(initialMelds);
-    renderAgariTiles((initialAgariTiles && initialAgariTiles[0]) ? initialAgariTiles[0] : []);
-    renderActionArea(initialPendingCalls, initialLastDiscarded);
-
-    // 初期捨て牌を表示
-    for (let p = 0; p < discards.length; ++p) {
-      renderDiscards(p);
-    }
-  </script>
+<script id="bootstrap-state" type="application/json">
+  {{ {
+    'current_turn': (current_turn if current_turn is defined else 0),
+    'phase': (phase if phase is defined else 'discard'),
+    'discards': (discards if discards is defined else [[],[],[],[]]),
+    'shanten_list': (shanten_list if shanten_list is defined else [none,none,none,none]),
+    'melds': (melds if melds is defined else [[],[],[],[]]),
+    'agari_tiles': (agari_tiles if agari_tiles is defined else [[],[],[],[]]),
+    'pending_calls': (pending_calls if pending_calls is defined else []),
+    'last_discarded': (last_discarded if last_discarded is defined else none),
+    'dora_indicator': (dora_indicator if dora_indicator is defined else none),
+    'dora_indicators': (dora_indicators if dora_indicators is defined else []),
+    'points': (points if points is defined else [25000,25000,25000,25000]),
+    'seat_wind_labels': (seat_wind_labels if seat_wind_labels is defined else ['東','南','西','北']),
+    'round_wind_label': (round_wind_label if round_wind_label is defined else '東'),
+    'honba': (honba if honba is defined else 0),
+    'kyotaku_riichi': (kyotaku_riichi if kyotaku_riichi is defined else 0),
+    'remaining_draws': (remaining_draws if remaining_draws is defined else 0),
+    'is_riichi': (is_riichi if is_riichi is defined else [false,false,false,false]),
+    'ippatsu_eligible': (ippatsu_eligible if ippatsu_eligible is defined else [false,false,false,false]),
+    'furiten_list': (furiten_list if furiten_list is defined else [false,false,false,false]),
+    'can_riichi': (can_riichi if can_riichi is defined else false),
+    'available_ankan_tiles': (available_ankan_tiles if available_ankan_tiles is defined else []),
+    'can_tsumo_agari': (can_tsumo_agari if can_tsumo_agari is defined else false),
+    'hands': (hv | map(attribute='tiles') | list),
+    'room_id': (room_id if room_id is defined else ''),
+    'status': (status if status is defined else 'idle'),
+    'version': (version if version is defined else 0),
+    'viewer_seat_id': (viewer_seat_id if viewer_seat_id is defined else 0),
+    'host_user_id': (host_user_id if host_user_id is defined else '')
+  } | tojson | safe }}
+</script>
+<script>
+  (function () {
+    var node = document.getElementById('bootstrap-state');
+    var raw = node ? node.textContent : '{}';
+    window.__MAHJONG_INITIAL_STATE = JSON.parse(raw || '{}');
+  })();
+</script>
+<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<script src="{{ url_for('static', filename='js/game-ui.js') }}"></script>
 </body>
 </html>

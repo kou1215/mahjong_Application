@@ -1,6 +1,7 @@
 import os
 
 from flask import Flask, render_template, request, session, redirect, url_for, jsonify
+from flask_socketio import SocketIO
 from models.game import Game
 from models.tile_utils import format_hand_compact
 from logic.calls import CallChecker
@@ -10,10 +11,15 @@ from web_services import (
 	save_game_to_session,
 	wind_to_label,
 )
+from web_services.room_store import RoomStore
+from web_services.socket_handlers import register_socket_handlers
 
 app = Flask(__name__)
 # セッション用のシークレットキー（本番ではより安全な値に）
 app.secret_key = 'your_secret_key_here'
+socketio = SocketIO(app, cors_allowed_origins='*', async_mode='threading')
+room_store = RoomStore(secret_key=app.secret_key)
+register_socket_handlers(socketio, room_store)
 WEB_DEBUG_LOG = os.environ.get('MAHJONG_WEB_DEBUG', '0') == '1'
 
 
@@ -27,6 +33,31 @@ def error_response(message: str, status_code: int = 400, code: str | None = None
 	if code:
 		payload['code'] = code
 	return jsonify(payload), status_code
+
+
+def _extract_room_id_from_request() -> str:
+	room_id = request.form.get('room_id')
+	if room_id:
+		return str(room_id).strip().upper()
+
+	payload = request.get_json(silent=True)
+	if isinstance(payload, dict):
+		json_room_id = payload.get('room_id')
+		if json_room_id:
+			return str(json_room_id).strip().upper()
+
+	return ''
+
+
+def _reject_room_http_action_if_needed():
+	room_id = _extract_room_id_from_request()
+	if room_id:
+		return error_response(
+			'ルーム対局中の操作はSocket経由のみ対応です。接続復旧後に再試行してください。',
+			status_code=409,
+			code='SOCKET_REQUIRED',
+		)
+	return None
 
 
 @app.route('/reset')
@@ -141,6 +172,10 @@ def index():
 # 新しいルート: /discard
 @app.route('/discard', methods=['POST'])
 def discard():
+	reject = _reject_room_http_action_if_needed()
+	if reject is not None:
+		return reject
+
 	# セッションからゲーム状態を取得
 	game = get_game_from_session()
 	if game is None:
@@ -199,14 +234,19 @@ def check_calls():
 @app.route('/apply_call', methods=['POST'])
 def apply_call():
 	"""フロントから鳴き実行（pong/chow/kan/ron/pass）を受け付ける"""
+	reject = _reject_room_http_action_if_needed()
+	if reject is not None:
+		return reject
+
 	game = get_game_from_session()
 	if game is None:
 		return error_response('ゲームが開始されていません。', code='NO_GAME')
+	payload = request.get_json(silent=True) or {}
 
 	try:
-		player_id = int(request.json.get('player_id'))
-		action = request.json.get('action')
-		tiles = request.json.get('tiles', [])
+		player_id = int(payload.get('player_id'))
+		action = payload.get('action')
+		tiles = payload.get('tiles', [])
 	except Exception:
 		return error_response('入力パラメータが不正です。', code='INVALID_PARAMS')
 
@@ -222,15 +262,20 @@ def apply_call():
 @app.route('/check_agari', methods=['POST'])
 def check_agari():
 	"""アガり判定と点数計算"""
+	reject = _reject_room_http_action_if_needed()
+	if reject is not None:
+		return reject
+
 	game = get_game_from_session()
 	if game is None:
 		return error_response('ゲームが開始されていません。', code='NO_GAME')
+	payload = request.get_json(silent=True) or {}
 
 	try:
-		player_id = int(request.json.get('player_id', 0))
-		win_tile = request.json.get('win_tile')
-		is_tsumo = request.json.get('is_tsumo', True)
-		is_riichi = request.json.get('is_riichi', False)
+		player_id = int(payload.get('player_id', 0))
+		win_tile = payload.get('win_tile')
+		is_tsumo = payload.get('is_tsumo', True)
+		is_riichi = payload.get('is_riichi', False)
 	except (TypeError, ValueError):
 		return error_response('入力パラメータが不正です。', code='INVALID_PARAMS')
 
@@ -247,13 +292,18 @@ def check_agari():
 @app.route('/apply_ankan', methods=['POST'])
 def apply_ankan_route():
 	"""暗槓の処理を行うエンドポイント"""
+	reject = _reject_room_http_action_if_needed()
+	if reject is not None:
+		return reject
+
 	game = get_game_from_session()
 	if game is None:
 		return error_response('ゲームが開始されていません。', code='NO_GAME')
+	payload = request.get_json(silent=True) or {}
 
 	try:
-		player_id = int(request.json.get('player_id', 0))
-		tile = request.json.get('tile')
+		player_id = int(payload.get('player_id', 0))
+		tile = payload.get('tile')
 	except (TypeError, ValueError):
 		return error_response('入力パラメータが不正です。', code='INVALID_PARAMS')
 
@@ -272,4 +322,4 @@ def apply_ankan_route():
 	return jsonify(build_state_response(game, {'ok': True, 'action': 'ankan', 'next_draw': next_draw}))
 
 if __name__ == '__main__':
-	app.run(debug=True)
+	socketio.run(app, debug=True)

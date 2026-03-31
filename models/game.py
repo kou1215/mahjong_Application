@@ -31,6 +31,39 @@ class Game:
 		candidates = set([t for t in hand_tiles if hand_tiles.count(t) >= 4])
 		return list(candidates)
 
+	def can_declare_riichi(self, player_id: int) -> bool:
+		"""指定プレイヤーが現在の手番でリーチ宣言可能かを返す。"""
+		if player_id < 0 or player_id >= len(self.players):
+			return False
+
+		player = self.players[player_id]
+		if self.current_turn != player_id or self.phase != 'discard':
+			return False
+		if getattr(player, 'is_riichi', False):
+			return False
+		if not getattr(player, 'is_menzen', len(player.melds) == 0):
+			return False
+		if player.points < 1000:
+			return False
+
+		hand_tiles = player.hand.to_list()
+		meld_tiles_count = self._effective_meld_tiles_count(player.melds)
+		expected_concealed = 14 - meld_tiles_count
+		if len(hand_tiles) != expected_concealed:
+			return False
+
+		# 14枚状態から1枚切った結果で待ち牌が1つでもあればテンパイ。
+		seen: set[str] = set()
+		for idx, tile in enumerate(hand_tiles):
+			if tile in seen:
+				continue
+			seen.add(tile)
+			reduced = list(hand_tiles)
+			reduced.pop(idx)
+			if self._compute_wait_tiles_from_hand(reduced, player.melds):
+				return True
+		return False
+
 	def apply_ankan(self, player_id: int, tile: str) -> bool:
 		"""
 		暗槓を適用
@@ -745,6 +778,15 @@ class Game:
 				'current_turn': self.current_turn,
 				'phase': self.phase,
 			}
+		if declare_riichi:
+			proposed_hand = current_player.hand.to_list()
+			proposed_hand.pop(discard_index)
+			if not self._compute_wait_tiles_from_hand(proposed_hand, current_player.melds):
+				return {
+					'error': 'Cannot declare riichi without tenpai',
+					'current_turn': self.current_turn,
+					'phase': self.phase,
+				}
 
 		# リーチ宣言があれば状態を更新
 		if declare_riichi:
@@ -1143,11 +1185,24 @@ class Game:
 			return False
 		
 		player = self.players[player_id]
-		melds = self._agari_checker.meld_strings_to_objects(player.melds)
-		if not player.hand.to_list():
+		hand_tiles = player.hand.to_list()
+		if not hand_tiles:
 			return False
-		for win_tile in set(player.hand.to_list()):
-			if self._agari_checker.can_win(player.hand.to_list(), win_tile, melds=melds, is_tsumo=True):
+		melds = self._agari_checker.meld_strings_to_objects(player.melds)
+		player_wind = self.get_player_wind(player_id)
+
+		# 14枚状態では1枚を和了牌として抜き、13枚+和了牌として評価する。
+		for idx, win_tile in enumerate(hand_tiles):
+			reduced = list(hand_tiles)
+			reduced.pop(idx)
+			if self._agari_checker.can_win(
+				hand_tiles=reduced,
+				win_tile=win_tile,
+				melds=melds,
+				is_tsumo=True,
+				player_wind=player_wind,
+				round_wind=self.round_wind,
+			):
 				return True
 		return False
 

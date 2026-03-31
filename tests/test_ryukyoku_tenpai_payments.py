@@ -7,7 +7,16 @@ from models.game import Game
 
 
 def _set_tenpai_players(game: Game, tenpai_ids: set[int]) -> None:
-    game.get_agari_tiles = lambda pid: ['1m'] if pid in tenpai_ids else []  # type: ignore[assignment]
+    """テンパイプレイヤーを設定する。
+    
+    実装は player.get_shanten() <= 0 でテンパイを判定するため、
+    各プレイヤーの get_shanten メソッドをモックする。
+    """
+    for pid in range(game.num_players):
+        # テンパイプレイヤーは get_shanten() が 0 を返す
+        # ノーテンプレイヤーは get_shanten() が 1 を返す
+        target_shanten = 0 if pid in tenpai_ids else 1
+        game.players[pid].get_shanten = lambda s=target_shanten: s  # type: ignore[assignment]
 
 
 def test_ryukyoku_payment_when_one_player_tenpai():
